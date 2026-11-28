@@ -1,118 +1,437 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Voxel Bloom</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%230b1020'/%3E%3Crect x='3' y='3' width='10' height='10' fill='%2358d98a'/%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%23120f24'/%3E%3Ccircle cx='8' cy='7' r='4' fill='%23ffcf6b'/%3E%3Crect x='7' y='10' width='2' height='5' fill='%235c9a4e'/%3E%3C/svg%3E">
 <style>
-  * { box-sizing: border-box; }
-  html, body {
-    margin: 0; height: 100%; overflow: hidden;
-    background: #0b1020; color: #eaf2ff;
-    font-family: "Trebuchet MS", "Segoe UI", sans-serif;
+  :root {
+    --ink: #0b0a15;
+    --dusk: #1b1630;
+    --dusk-2: #2b2148;
+    --amber: #ffcf6b;
+    --amber-hot: #ff9a4d;
+    --leaf: #7fe3a8;
+    --moss: #3f7f63;
+    --gloom: #6d4bb0;
+    --paper: #f4ecdf;
+    --panel: rgba(13, 10, 26, 0.74);
+    --panel-edge: rgba(255, 207, 107, 0.28);
+    --font: ui-monospace, "SFMono-Regular", "Cascadia Mono", Menlo, Consolas, monospace;
   }
-  #game { display: block; width: 100%; height: 100%; cursor: crosshair; }
+
+  html, body {
+    margin: 0;
+    height: 100%;
+    overflow: hidden;
+    background: #08070f;
+    color: var(--paper);
+    font-family: var(--font);
+    -webkit-font-smoothing: antialiased;
+    user-select: none;
+  }
+
+  #scene {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+    touch-action: none;
+  }
 
   /* ---------- HUD ---------- */
-  #hud {
-    position: fixed; inset: 0; pointer-events: none;
-    padding: 16px; display: flex; flex-direction: column;
-    justify-content: space-between; opacity: 0; transition: opacity .3s;
-  }
-  #hud.visible { opacity: 1; }
-  .row { display: flex; gap: 10px; flex-wrap: wrap; }
-  .pill {
-    background: rgba(12, 20, 40, .62);
-    border: 1px solid rgba(140, 200, 255, .28);
-    border-radius: 999px; padding: 6px 14px;
-    font-size: 14px; letter-spacing: .04em;
-    backdrop-filter: blur(6px);
-  }
-  .pill b { color: #9ff0c0; font-weight: 700; }
-  .pill.lives b { color: #ff9db1; }
-  .pill.blooms b { color: #ffe27a; }
-  #goal { align-self: flex-start; margin-top: 8px; font-size: 13px; color: #a9c2e6; }
-  #toast {
-    align-self: center; font-size: 18px; color: #ffe27a;
-    text-shadow: 0 2px 12px #000; opacity: 0; transition: opacity .25s;
-  }
-  #toast.visible { opacity: 1; }
 
-  /* ---------- Overlays ---------- */
+  #hud {
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 320ms ease;
+  }
+  #hud.on { opacity: 1; }
+
+  #hud-bar {
+    position: absolute;
+    top: 16px;
+    left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+    align-items: stretch;
+    gap: 0;
+    background: var(--panel);
+    border: 1px solid var(--panel-edge);
+    border-radius: 10px;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45), inset 0 0 24px rgba(255, 207, 107, 0.06);
+    backdrop-filter: blur(6px);
+    overflow: hidden;
+  }
+
+  .stat {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    min-width: 92px;
+    padding: 9px 14px 8px;
+    border-right: 1px solid rgba(255, 255, 255, 0.07);
+  }
+  .stat:last-child { border-right: 0; }
+
+  .stat b {
+    font-size: 19px;
+    line-height: 1;
+    letter-spacing: 0.04em;
+    color: var(--paper);
+  }
+  .stat small {
+    font-size: 9px;
+    letter-spacing: 0.18em;
+    text-transform: uppercase;
+    color: rgba(244, 236, 223, 0.55);
+  }
+  .stat.pulse b { animation: pulse 420ms ease; }
+  @keyframes pulse {
+    0% { transform: scale(1); color: var(--paper); }
+    40% { transform: scale(1.22); color: var(--amber); }
+    100% { transform: scale(1); color: var(--paper); }
+  }
+
+  #blooms-stat b { color: var(--amber); }
+  #lives-stat b { color: #ff8f9b; letter-spacing: 0.16em; }
+
+  #goal {
+    position: absolute;
+    top: 86px;
+    left: 50%;
+    transform: translateX(-50%);
+    padding: 5px 12px;
+    font-size: 11px;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: rgba(244, 236, 223, 0.78);
+    background: rgba(13, 10, 26, 0.55);
+    border-radius: 999px;
+    white-space: nowrap;
+    transition: color 200ms ease;
+  }
+  #goal.warn { color: var(--gloom); }
+
+  #crosshair {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 18px;
+    height: 18px;
+    transform: translate(-50%, -50%);
+    opacity: 0.75;
+  }
+  #crosshair::before, #crosshair::after {
+    content: "";
+    position: absolute;
+    background: rgba(244, 236, 223, 0.85);
+    box-shadow: 0 0 6px rgba(0, 0, 0, 0.8);
+  }
+  #crosshair::before { left: 50%; top: 0; width: 1px; height: 100%; transform: translateX(-50%); }
+  #crosshair::after { top: 50%; left: 0; height: 1px; width: 100%; transform: translateY(-50%); }
+
+  #hotbar {
+    position: absolute;
+    bottom: 18px;
+    left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+    gap: 8px;
+  }
+  .slot {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 118px;
+    padding: 7px 11px;
+    font-size: 11px;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: rgba(244, 236, 223, 0.6);
+    background: rgba(13, 10, 26, 0.62);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 8px;
+  }
+  .slot.on {
+    color: var(--paper);
+    border-color: var(--panel-edge);
+    box-shadow: 0 0 18px rgba(255, 207, 107, 0.14), inset 0 0 14px rgba(255, 207, 107, 0.08);
+  }
+  .swatch {
+    width: 12px;
+    height: 12px;
+    border-radius: 2px;
+    box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.4);
+  }
+  .swatch.seed { background: linear-gradient(160deg, #cff58a, #4e8f4a); }
+  .swatch.grass { background: linear-gradient(160deg, #7fc45e, #4b8442); }
+  .swatch.dirt { background: linear-gradient(160deg, #8f6d4c, #4a3324); }
+  .swatch.stone { background: linear-gradient(160deg, #90909e, #5c5c69); }
+
+  #toast {
+    position: absolute;
+    bottom: 68px;
+    left: 50%;
+    transform: translateX(-50%) translateY(6px);
+    padding: 7px 15px;
+    font-size: 12px;
+    letter-spacing: 0.08em;
+    color: var(--amber);
+    background: rgba(13, 10, 26, 0.8);
+    border: 1px solid var(--panel-edge);
+    border-radius: 999px;
+    opacity: 0;
+    transition: opacity 220ms ease, transform 220ms ease;
+  }
+  #toast.on { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+  #plant-hint {
+    position: absolute;
+    bottom: 18px;
+    right: 20px;
+    padding: 8px 12px;
+    font-size: 9.5px;
+    line-height: 1.6;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: rgba(244, 236, 223, 0.5);
+    background: rgba(13, 10, 26, 0.62);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 8px;
+  }
+  #plant-hint kbd {
+    padding: 1px 5px;
+    font: inherit;
+    color: var(--amber);
+    background: rgba(255, 207, 107, 0.12);
+    border: 1px solid rgba(255, 207, 107, 0.28);
+    border-radius: 4px;
+  }
+
+  /* ---------- overlays ---------- */
+
   .overlay {
-    position: fixed; inset: 0; display: flex;
-    flex-direction: column; align-items: center; justify-content: center;
-    text-align: center; padding: 24px;
-    background: radial-gradient(circle at 50% 35%, #1d2b4d 0%, #0a0f1c 70%);
-    z-index: 10;
+    position: fixed;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 18px;
+    text-align: center;
+    padding: 24px;
+    background: radial-gradient(ellipse at 50% 42%, rgba(27, 22, 48, 0.42), rgba(6, 5, 12, 0.9) 72%);
+    transition: opacity 260ms ease;
   }
-  .overlay.hidden { display: none; }
+  .overlay.hidden { opacity: 0; pointer-events: none; }
+
+  .kicker {
+    font-size: 11px;
+    letter-spacing: 0.36em;
+    text-transform: uppercase;
+    color: rgba(127, 227, 168, 0.8);
+  }
+
   h1 {
-    margin: 0; font-size: clamp(38px, 8vw, 76px);
-    letter-spacing: .16em; text-transform: uppercase;
-    background: linear-gradient(180deg, #ffffff, #8fd9a8 55%, #4ea8de);
-    -webkit-background-clip: text; background-clip: text; color: transparent;
-    filter: drop-shadow(0 6px 22px rgba(78, 168, 222, .35));
+    margin: 0;
+    font-size: clamp(38px, 7.4vw, 92px);
+    line-height: 0.92;
+    letter-spacing: 0.1em;
+    color: var(--paper);
+    text-shadow:
+      0 0 18px rgba(255, 207, 107, 0.35),
+      0 0 52px rgba(255, 154, 77, 0.28),
+      0 6px 0 rgba(0, 0, 0, 0.35);
   }
-  .subtitle { margin: 6px 0 26px; font-size: clamp(14px, 2.2vw, 19px); color: #b9cdea; }
-  .howto {
-    max-width: 520px; text-align: left; font-size: 14px; line-height: 1.9;
-    background: rgba(10, 18, 34, .55); border: 1px solid rgba(140, 200, 255, .2);
-    border-radius: 14px; padding: 16px 22px; color: #cfe0f7;
+  h1 em { font-style: normal; color: var(--amber); }
+
+  .tagline {
+    margin: 0;
+    font-size: clamp(14px, 1.7vw, 19px);
+    letter-spacing: 0.12em;
+    color: rgba(244, 236, 223, 0.86);
   }
-  .howto kbd {
-    background: #1c2b47; border: 1px solid #33507a; border-bottom-width: 2px;
-    border-radius: 5px; padding: 1px 7px; font-family: inherit; font-size: 12px; color: #eaf2ff;
+
+  .sub {
+    margin: 0;
+    max-width: 620px;
+    font-size: 12.5px;
+    line-height: 1.75;
+    letter-spacing: 0.04em;
+    color: rgba(244, 236, 223, 0.62);
   }
-  button {
-    margin-top: 26px; padding: 13px 40px; font-size: 16px; letter-spacing: .14em;
-    text-transform: uppercase; cursor: pointer; color: #04220f;
-    background: linear-gradient(180deg, #b9ffcf, #58d98a);
-    border: 0; border-radius: 999px; font-weight: 700;
-    box-shadow: 0 8px 26px rgba(88, 217, 138, .35);
+
+  .keys {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 8px 18px;
+    max-width: 620px;
+    font-size: 11px;
+    letter-spacing: 0.06em;
+    color: rgba(244, 236, 223, 0.6);
   }
-  button:hover { filter: brightness(1.08); }
-  #endTitle { font-size: clamp(30px, 6vw, 54px); letter-spacing: .12em; text-transform: uppercase; }
-  #endStats { margin-top: 10px; color: #cfe0f7; font-size: 16px; line-height: 1.8; }
+  .keys kbd {
+    padding: 1px 6px;
+    margin-right: 5px;
+    font: inherit;
+    color: var(--paper);
+    background: rgba(255, 255, 255, 0.07);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 4px;
+  }
+
+  .btn {
+    margin-top: 6px;
+    padding: 13px 34px;
+    font: inherit;
+    font-size: 13px;
+    letter-spacing: 0.24em;
+    text-transform: uppercase;
+    color: #1a1206;
+    background: linear-gradient(180deg, var(--amber), var(--amber-hot));
+    border: 0;
+    border-radius: 999px;
+    cursor: pointer;
+    box-shadow: 0 0 0 1px rgba(255, 207, 107, 0.4), 0 12px 34px rgba(255, 154, 77, 0.28);
+    transition: transform 140ms ease, box-shadow 140ms ease;
+  }
+  .btn:hover { transform: translateY(-1px); box-shadow: 0 0 0 1px rgba(255, 207, 107, 0.6), 0 16px 40px rgba(255, 154, 77, 0.4); }
+  .btn:active { transform: translateY(1px); }
+  .btn.ghost {
+    color: var(--paper);
+    background: transparent;
+    border: 1px solid rgba(244, 236, 223, 0.28);
+    box-shadow: none;
+  }
+
+  .stats-row {
+    display: flex;
+    gap: 26px;
+    font-size: 11px;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: rgba(244, 236, 223, 0.6);
+  }
+  .stats-row b { display: block; margin-top: 4px; font-size: 20px; letter-spacing: 0.06em; color: var(--paper); }
+
+  #win h1 { color: var(--leaf); text-shadow: 0 0 26px rgba(127, 227, 168, 0.45), 0 6px 0 rgba(0, 0, 0, 0.35); }
+  #lose h1 { color: #b79bff; text-shadow: 0 0 26px rgba(109, 75, 176, 0.55), 0 6px 0 rgba(0, 0, 0, 0.4); }
+
+  .fine {
+    position: fixed;
+    bottom: 12px;
+    left: 50%;
+    transform: translateX(-50%);
+    font-size: 9.5px;
+    letter-spacing: 0.22em;
+    text-transform: uppercase;
+    color: rgba(244, 236, 223, 0.28);
+  }
+
+  @media (max-width: 620px) {
+    .stat { min-width: 66px; padding: 7px 9px 6px; }
+    .slot { min-width: 92px; font-size: 10px; }
+    #gloom-bar { display: none; }
+  }
 </style>
 </head>
 <body>
+<canvas id="scene" aria-label="Voxel Bloom: plant seeds on a floating island, grow glowing flowers and catch the Starblooms that dive for them"></canvas>
 
-<canvas id="game"></canvas>
-
-<div id="hud">
-  <div>
-    <div class="row">
-      <div class="pill">Seeds <b id="hudSeeds">0</b></div>
-      <div class="pill blooms">Blooms <b id="hudBlooms">0</b>/6</div>
-      <div class="pill lives">Lives <b id="hudLives">3</b></div>
-      <div class="pill">Score <b id="hudScore">0</b></div>
-    </div>
-    <div id="goal">Collect 6 Starblooms. Plant seeds on soil with E.</div>
+<div id="hud" aria-hidden="true">
+  <div id="hud-bar">
+    <div class="stat" id="seeds-stat"><b id="seeds">0</b><small>seeds</small></div>
+    <div class="stat" id="blooms-stat"><b id="blooms">0</b><small>of 6 blooms</small></div>
+    <div class="stat" id="lives-stat"><b id="lives">* * *</b><small>lives</small></div>
+    <div class="stat" id="score-stat"><b id="score">0</b><small>score</small></div>
+  </div>
+  <div id="goal">press E on grass to plant a seed</div>
+  <div id="crosshair"></div>
+  <div id="hotbar">
+    <div class="slot on" id="slot-grass"><span class="swatch grass"></span>1 grass</div>
+    <div class="slot" id="slot-dirt"><span class="swatch dirt"></span>2 dirt</div>
+    <div class="slot" id="slot-stone"><span class="swatch stone"></span>3 stone</div>
   </div>
   <div id="toast"></div>
+  <div id="plant-hint"><kbd>E</kbd> plant a seed &middot; <kbd>LMB</kbd> break / pick</div>
 </div>
 
 <div id="title" class="overlay">
-  <h1>Voxel Bloom</h1>
-  <p class="subtitle">A floating island you can farm</p>
-  <div class="howto">
-    <div><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> move &nbsp;·&nbsp; mouse look &nbsp;·&nbsp; <kbd>Space</kbd> jump</div>
-    <div><kbd>Left click</kbd> break block &nbsp;·&nbsp; <kbd>Right click</kbd> place block</div>
-    <div><kbd>E</kbd> plant a seed on soil — it grows into a block structure</div>
-    <div>Collect <b>6 Starblooms</b> to win. Fall off the island and you lose a life.</div>
+  <div class="kicker">a floating island, one dusk</div>
+  <h1>VOXEL<br><em>BLOOM</em></h1>
+  <p class="tagline">Grow flowers. Catch the Starblooms.</p>
+  <p class="sub">Plant a seed on the grass and it grows through four stages into a block-built flower. Every third flower to open is a <b>Starbloom</b>: a glowing gold head. Catch six of them. Break grass for more seeds, harvest flowers you do not need, and build with what you dig out, because the island is a 24-block drop into the dusk and three falls are all you get.</p>
+  <div class="keys">
+    <span><kbd>W A S D</kbd>walk</span>
+    <span><kbd>Shift</kbd>run</span>
+    <span><kbd>Space</kbd>jump</span>
+    <span><kbd>Mouse</kbd>look</span>
+    <span><kbd>LMB</kbd>break / pick</span>
+    <span><kbd>RMB</kbd>place block</span>
+    <span><kbd>E</kbd>plant a seed</span>
+    <span><kbd>1 2 3</kbd>grass dirt stone</span>
+    <span><kbd>R</kbd>restart</span>
   </div>
-  <button id="startBtn">Start</button>
+  <button class="btn" id="play">Begin the bloom</button>
+  <div class="fine">made for the make.fun voxel jam</div>
 </div>
 
-<div id="end" class="overlay hidden">
-  <div id="endTitle">Won</div>
-  <div id="endStats"></div>
-  <button id="restartBtn">Play again</button>
+<div id="win" class="overlay hidden">
+  <div class="kicker">six starblooms caught</div>
+  <h1>ISLAND<br>IN BLOOM</h1>
+  <p class="sub">The tide of Gloom breaks on a wall of flowers and the island glows through the dusk. Somewhere above, another starbloom is already falling.</p>
+  <div class="stats-row">
+    <div>score<b id="win-score">0</b></div>
+    <div>time<b id="win-time">0:00</b></div>
+    <div>flowers grown<b id="win-flowers">0</b></div>
+  </div>
+  <button class="btn" id="win-again">Plant again</button>
 </div>
 
-<script src="vendor/three.min.js"></script>
-<script src="game.js"></script>
+<div id="lose" class="overlay hidden">
+  <div class="kicker" id="lose-kicker">the gloom reached you</div>
+  <h1>THE ISLAND<br>GOES DARK</h1>
+  <p class="sub" id="lose-text">The last flower folds shut and the Gloom drinks the light. Nothing planted survives a dark island, and nothing grows without a keeper.</p>
+  <div class="stats-row">
+    <div>score<b id="lose-score">0</b></div>
+    <div>blooms<b id="lose-blooms">0</b></div>
+    <div>time<b id="lose-time">0:00</b></div>
+  </div>
+  <button class="btn" id="lose-again">Try again</button>
+</div>
+
+<noscript><p style="padding:24px">Voxel Bloom needs JavaScript and WebGL.</p></noscript>
+
+<script>
+  // Screenshot staging: ?shot=start|play|end&seed=N. game.js reads window.__shot, runs a
+  // deterministic staged scene, and calls window.__markShotReady() once the frame is painted.
+  (function () {
+    var params = new URLSearchParams(location.search);
+    var kind = params.get('shot');
+    var seed = parseInt(params.get('seed') || '7', 10);
+    window.__shot = kind ? { kind: kind, seed: isFinite(seed) ? seed >>> 0 : 7 } : null;
+    window.__shotReady = false;
+    window.__markShotReady = function () { window.__shotReady = true; };
+    if (kind === 'start') {
+      // The title screen is its own staged scene: ready as soon as the first title frame is drawn.
+      window.addEventListener('voxelbloom:firstframe', function () {
+        if (window.__shot && window.__shot.kind === 'start') window.__markShotReady();
+      }, { once: true });
+      setTimeout(function () {
+        if (window.__shot && window.__shot.kind === 'start') window.__markShotReady();
+      }, 1600);
+    }
+  })();
+</script>
+<script src="./vendor/three.min.js"></script>
+<script src="./game.js"></script>
 </body>
 </html>

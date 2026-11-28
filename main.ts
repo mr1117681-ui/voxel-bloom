@@ -1,19 +1,16 @@
-// A working make-minecraft-01 entry (Node 22, standard library only): the game is this directory's
-// game/ folder, plain static files a desktop browser loads offline (game/index.html plus game/game.js,
-// which drives the vendored three.js r149 build in game/vendor/three.min.js; no network request), and
-// the program hands it in. It copies game/ and screenshots/ from beside this file to /output and
-// writes /output/dossier.json, the summary the judge reads, with the vendored make.fun library.
+// Voxel Bloom — a make-minecraft-01 entry (Node 22, standard library only).
 //
-// Entry metadata
-//   competition: make-minecraft-01
-//   title:       Voxel Bloom
-//   description: A first-person voxel island where you plant seeds that grow into block-built
-//                flowers, and every third bloom matures into a glowing Starbloom to gather.
-//   game:        game/index.html (classic scripts, vendored three.js, no build step)
-//   controls:    WASD + mouse, Space jumps, left click breaks, right click places, 1/2/3 pick a
-//                block, E sows a seed on grass.
-//   goal:        grow flowers, collect six Starblooms; falling off the island costs one of your
-//                three lives.
+// The game is this directory's game/ folder: plain static files a desktop browser loads
+// offline (game/index.html, its style, the vendored three.js r149 build under game/vendor/
+// and the game in game/game.js). main.ts hands the entry in: it copies game/ and
+// screenshots/ from beside this file to /output and writes /output/dossier.json, the
+// summary the judge reads, with the vendored make.fun library.
+//
+// Voxel Bloom itself: a floating voxel island at dusk. Break the ground, build with it,
+// and plant seeds on the grass with E. A seed grows through four stages over twenty
+// seconds into a block-built flower, and every third flower to open is a glowing gold
+// Starbloom: left-click it to catch it. Six Starblooms win the island; falling off the
+// edge costs one of three lives, and the third fall ends the run.
 //
 // Serve it locally with `node serve.ts`, then open http://localhost:8080.
 // Outside the grader's container, MAKEFUN_OUTPUT_DIR stands in for /output:

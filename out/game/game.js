@@ -1,817 +1,1666 @@
-/* Voxel Bloom — 3D voxel sandbox on a floating island.
- * Uses the global THREE from vendor/three.min.js (r149, non-module build).
- * No network access at runtime.
- */
-(function () {
-  'use strict';
+'use strict';
 
-  // ------------------------------------------------------------------
-  // Block types
-  // ------------------------------------------------------------------
-  var GRASS = 1, DIRT = 2, STONE = 3, STEM = 4, PETAL = 5, STAR = 6;
+// Voxel Bloom — a small voxel sandbox on a floating island at dusk. Part 1: the world,
+// the terrain mesh, the first-person player and block break/place. Plants and Starblooms
+// grow on top of this in part 2 of the same file.
 
-  var SOLID = {};
-  SOLID[GRASS] = true; SOLID[DIRT] = true; SOLID[STONE] = true;
+// ---------------------------------------------------------------------------
+// Tunables
+// ---------------------------------------------------------------------------
 
-  var NAMES = {};
-  NAMES[GRASS] = 'grass'; NAMES[DIRT] = 'dirt'; NAMES[STONE] = 'stone';
+var CONFIG = {
+  world: { w: 24, d: 24, h: 30 },
+  gravity: 26,
+  jumpSpeed: 8.6,
+  walkSpeed: 4.6,
+  runSpeed: 7.2,
+  eyeHeight: 1.58,
+  playerRadius: 0.3,
+  playerHeight: 1.75,
+  reach: 6.5,
+  bloomGoal: 6,
+  maxLives: 3,
+  startSeeds: 8,
+  stageSeconds: [7, 13, 20],
+  starEvery: 3,
+  fallLimit: -16
+};
 
-  var HEX = {};
-  HEX[GRASS] = 0x6fbf4a; HEX[DIRT] = 0x8b5a34; HEX[STONE] = 0x8d94a3;
-  HEX[STEM] = 0x3f8f3a; HEX[PETAL] = 0xf07fa8; HEX[STAR] = 0xffd23f;
+var BLOCK = {
+  AIR: 0,
+  GRASS: 1,
+  DIRT: 2,
+  STONE: 3,
+  SEED: 4,
+  SPROUT: 5,
+  STEM: 6,
+  FLOWER: 7,
+  STARBLOOM: 8
+};
 
-  // ------------------------------------------------------------------
-  // Tunables
-  // ------------------------------------------------------------------
-  var GX = 24, GZ = 24;          // island footprint
-  var GROW_MS = 20000;           // seed -> full flower
-  var WIN_BLOOMS = 6;
-  var START_SEEDS = 8;
-  var START_LIVES = 3;
-  var REACH = 6.5;
-  var GRAVITY = 26;
-  var SPEED = 4.6;
-  var JUMP_V = 8.4;
-  var EYE = 1.62;
-  var PLAYER_R = 0.3;
-  var PLAYER_H = 1.75;
-  var KILL_Y = -45;
+var BLOCK_INFO = {
+  1: { name: 'grass', solid: true, opaque: true, tiles: { top: 0, side: 1, bottom: 2 } },
+  2: { name: 'dirt', solid: true, opaque: true, tiles: { top: 2, side: 2, bottom: 2 } },
+  3: { name: 'stone', solid: true, opaque: true, tiles: { top: 3, side: 3, bottom: 3 } },
+  4: { name: 'seed', solid: false, opaque: false, plant: true, tile: 4, height: 0.35 },
+  5: { name: 'sprout', solid: false, opaque: false, plant: true, tile: 5, height: 0.62 },
+  6: { name: 'stem', solid: false, opaque: false, plant: true, tile: 6, height: 0.95 },
+  7: { name: 'flower', solid: false, opaque: false, head: true, tiles: { top: 7, side: 8, bottom: 8 } },
+  8: { name: 'starbloom', solid: false, opaque: false, head: true, star: true, tiles: { top: 9, side: 9, bottom: 9 } }
+};
 
-  // ------------------------------------------------------------------
-  // Seeded RNG + URL params
-  // ------------------------------------------------------------------
-  function mulberry32(a) {
-    return function () {
-      a |= 0; a = a + 0x6D2B79F5 | 0;
-      var t = Math.imul(a ^ a >>> 15, 1 | a);
-      t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
-      return ((t ^ t >>> 14) >>> 0) / 4294967296;
-    };
+// ---------------------------------------------------------------------------
+// Small maths helpers: a seeded RNG and value noise for the island
+// ---------------------------------------------------------------------------
+
+function mulberry32(seed) {
+  var a = seed >>> 0;
+  return function () {
+    a = (a + 0x6D2B79F5) >>> 0;
+    var t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function hashInt(x, y, seed) {
+  var h = Math.imul(x | 0, 374761393) + Math.imul(y | 0, 668265263) + Math.imul(seed | 0, 362437);
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+
+function smooth(t) {
+  return t * t * (3 - 2 * t);
+}
+
+function valueNoise(seed) {
+  return function (x, y) {
+    var xi = Math.floor(x), yi = Math.floor(y);
+    var tx = smooth(x - xi), ty = smooth(y - yi);
+    var a = hashInt(xi, yi, seed);
+    var b = hashInt(xi + 1, yi, seed);
+    var c = hashInt(xi, yi + 1, seed);
+    var d = hashInt(xi + 1, yi + 1, seed);
+    return (a + (b - a) * tx) + ((c + (d - c) * tx) - (a + (b - a) * tx)) * ty;
+  };
+}
+
+function fbm(noise, x, y) {
+  return noise(x, y) * 0.6 + noise(x * 2.1 + 5.3, y * 2.1 + 1.7) * 0.28 + noise(x * 4.3 + 9.1, y * 4.3 + 3.3) * 0.12;
+}
+
+function clamp(v, lo, hi) {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+// ---------------------------------------------------------------------------
+// The voxel world: a block grid plus the little bit of bookkeeping the rest of
+// the game needs (surface heights, plants standing on the ground, a dirty flag
+// the mesh builder watches).
+// ---------------------------------------------------------------------------
+
+class World {
+  constructor(size) {
+    this.w = size.w;
+    this.d = size.d;
+    this.h = size.h;
+    this.cells = new Uint8Array(this.w * this.d * this.h);
+    this.plants = [];
+    this.plantsByCell = new Map();
+    this.grownFlowers = 0;
+    this.nextPlantId = 0;
+    this.dirty = true;
+    this.seed = 1;
+    this.surface = new Int16Array(this.w * this.d);
+    this.centre = { x: Math.floor(this.w / 2), z: Math.floor(this.d / 2) };
   }
 
-  var params = new URLSearchParams(location.search);
-  var SEED = parseInt(params.get('seed'), 10);
-  if (!isFinite(SEED)) SEED = 1;
-  var shotMode = params.get('shot');
-  if (shotMode !== 'start' && shotMode !== 'play' && shotMode !== 'end') shotMode = null;
-
-  var rand = mulberry32(SEED ^ 0x9e3779b9);
-
-  // ------------------------------------------------------------------
-  // DOM
-  // ------------------------------------------------------------------
-  var canvas = document.getElementById('game');
-  var hudEl = document.getElementById('hud');
-  var elSeeds = document.getElementById('hudSeeds');
-  var elBlooms = document.getElementById('hudBlooms');
-  var elLives = document.getElementById('hudLives');
-  var elScore = document.getElementById('hudScore');
-  var elGoal = document.getElementById('goal');
-  var elToast = document.getElementById('toast');
-  var titleEl = document.getElementById('title');
-  var startBtn = document.getElementById('startBtn');
-  var endEl = document.getElementById('end');
-  var endTitle = document.getElementById('endTitle');
-  var endStats = document.getElementById('endStats');
-  var restartBtn = document.getElementById('restartBtn');
-
-  // small crosshair, injected so index.html stays the same
-  var cross = document.createElement('div');
-  cross.style.cssText = 'position:fixed;left:50%;top:50%;width:14px;height:14px;' +
-    'margin:-7px 0 0 -7px;pointer-events:none;opacity:0;transition:opacity .2s;z-index:5';
-  cross.innerHTML =
-    '<div style="position:absolute;left:6px;top:0;width:2px;height:14px;background:rgba(255,255,255,.9);border-radius:1px"></div>' +
-    '<div style="position:absolute;top:6px;left:0;width:14px;height:2px;background:rgba(255,255,255,.9);border-radius:1px"></div>';
-  document.body.appendChild(cross);
-
-  // ------------------------------------------------------------------
-  // Three.js setup
-  // ------------------------------------------------------------------
-  var renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: true });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-  renderer.setSize(window.innerWidth, window.innerHeight);
-
-  var scene = new THREE.Scene();
-  var SKY = 0x9ec9f2;
-  scene.background = new THREE.Color(SKY);
-  scene.fog = new THREE.Fog(SKY, 46, 130);
-
-  var camera = new THREE.PerspectiveCamera(72, window.innerWidth / window.innerHeight, 0.08, 400);
-  camera.rotation.order = 'YXZ';
-
-  scene.add(new THREE.HemisphereLight(0xcfe8ff, 0x50693f, 0.72));
-  var sun = new THREE.DirectionalLight(0xfff2d8, 0.88);
-  sun.position.set(34, 52, 22);
-  scene.add(sun);
-  var fill = new THREE.DirectionalLight(0x9fc4ff, 0.25);
-  fill.position.set(-30, 18, -26);
-  scene.add(fill);
-
-  var blockMaterial = new THREE.MeshLambertMaterial({ vertexColors: true });
-  var blockMesh = null;
-
-  // ------------------------------------------------------------------
-  // Voxel world
-  // ------------------------------------------------------------------
-  var blocks = new Map();   // "x,y,z" -> {x,y,z,t}
-  var plants = [];
-  var spawnPoint = new THREE.Vector3(11.5, 12, 11.5);
-
-  function key(x, y, z) { return x + ',' + y + ',' + z; }
-  function getBlock(x, y, z) { return blocks.get(key(x, y, z)); }
-  function setBlock(x, y, z, t) { blocks.set(key(x, y, z), { x: x, y: y, z: z, t: t }); }
-  function delBlock(x, y, z) { blocks.delete(key(x, y, z)); }
-  function solidAt(x, y, z) {
-    var b = blocks.get(key(x, y, z));
-    return !!(b && SOLID[b.t]);
+  index(x, y, z) {
+    return (y * this.d + z) * this.w + x;
   }
-  function opaqueAt(x, y, z) { return solidAt(x, y, z); }
 
-  function topYAt(x, z) {
-    for (var y = 40; y > -40; y--) {
-      if (getBlock(x, y, z)) return y;
+  inside(x, y, z) {
+    return x >= 0 && y >= 0 && z >= 0 && x < this.w && y < this.h && z < this.d;
+  }
+
+  get(x, y, z) {
+    if (!this.inside(x, y, z)) return BLOCK.AIR;
+    return this.cells[this.index(x, y, z)];
+  }
+
+  set(x, y, z, id) {
+    if (!this.inside(x, y, z)) return;
+    this.cells[this.index(x, y, z)] = id;
+    this.dirty = true;
+  }
+
+  isSolid(x, y, z) {
+    var info = BLOCK_INFO[this.get(x, y, z)];
+    return !!(info && info.solid);
+  }
+
+  isOpaque(x, y, z) {
+    var info = BLOCK_INFO[this.get(x, y, z)];
+    return !!(info && info.opaque);
+  }
+
+  isEmpty(x, y, z) {
+    return this.get(x, y, z) === BLOCK.AIR;
+  }
+
+  columnTop(x, z) {
+    for (var y = this.h - 1; y >= 0; y--) {
+      if (this.isSolid(x, y, z)) return y;
     }
-    return null;
+    return -1;
   }
 
-  // ----- island generation -------------------------------------------
-  var FACE_DEFS = [
-    { n: [1, 0, 0], s: 0.86, v: [[1, 0, 1], [1, 0, 0], [1, 1, 0], [1, 1, 1]] },
-    { n: [-1, 0, 0], s: 0.86, v: [[0, 0, 0], [0, 0, 1], [0, 1, 1], [0, 1, 0]] },
-    { n: [0, 1, 0], s: 1.0, v: [[0, 1, 1], [1, 1, 1], [1, 1, 0], [0, 1, 0]] },
-    { n: [0, -1, 0], s: 0.6, v: [[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]] },
-    { n: [0, 0, 1], s: 0.78, v: [[0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]] },
-    { n: [0, 0, -1], s: 0.78, v: [[0, 0, 0], [0, 1, 0], [1, 1, 0], [1, 0, 0]] }
-  ];
+  // The island: a wobbling circle of grass, dirt and stone with a tapered
+  // underside, so the whole thing reads as a chunk of land floating in the dusk.
+  generate(seed) {
+    this.seed = seed >>> 0;
+    this.cells.fill(BLOCK.AIR);
+    this.plants = [];
+    this.plantsByCell.clear();
+    this.grownFlowers = 0;
+    this.nextPlantId = 0;
+    this.surface.fill(-1);
 
-  function generateIsland() {
-    blocks.clear();
-    rand = mulberry32(SEED ^ 0x9e3779b9);
-    var cx = GX / 2 - 0.5, cz = GZ / 2 - 0.5;
-    var rx = GX / 2 - 1.4, rz = GZ / 2 - 1.4;
+    var rand = mulberry32(this.seed);
+    var noise = valueNoise(this.seed);
+    var cx = this.centre.x + 0.5;
+    var cz = this.centre.z + 0.5;
+    var radius = Math.min(this.w, this.d) * 0.44;
 
-    for (var x = 0; x < GX; x++) {
-      for (var z = 0; z < GZ; z++) {
-        var dx = (x - cx) / rx, dz = (z - cz) / rz;
-        var r = Math.sqrt(dx * dx + dz * dz) + (rand() - 0.5) * 0.17;
-        if (r > 1) continue;
+    for (var x = 0; x < this.w; x++) {
+      for (var z = 0; z < this.d; z++) {
+        var dx = x + 0.5 - cx;
+        var dz = z + 0.5 - cz;
+        var dist = Math.sqrt(dx * dx + dz * dz);
+        var wobble = 0.8 + 0.42 * fbm(noise, x * 0.26 + 3.1, z * 0.26 + 7.7);
+        var edge = radius * wobble;
+        if (dist > edge) continue;
 
-        var top = 3 + Math.round((1 - r) * 3.2) + (rand() < 0.3 ? 1 : 0);
-        var bottom = top - 5 - Math.round((1 - r) * 3) - (rand() < 0.5 ? 1 : 0);
+        var inland = 1 - dist / edge;
+        var hill = fbm(noise, x * 0.19 + 21.5, z * 0.19 + 12.25);
+        var top = Math.round(11 + inland * 3.5 + hill * 5 - 1.5);
+        top = clamp(top, 6, this.h - 6);
+        var bottom = Math.max(0, Math.round(top - (2 + Math.pow(inland, 1.35) * 10)));
+        var soilDepth = 2 + Math.round(hashInt(x, z, this.seed) * 2);
+
         for (var y = bottom; y <= top; y++) {
-          var t = (y === top) ? GRASS : (y >= top - 2 ? DIRT : STONE);
-          setBlock(x, y, z, t);
+          var id;
+          if (y === top) id = BLOCK.GRASS;
+          else if (y > top - soilDepth) id = BLOCK.DIRT;
+          else id = BLOCK.STONE;
+          this.cells[this.index(x, y, z)] = id;
         }
+        this.surface[x + z * this.w] = top;
       }
     }
 
-    // spawn on the middle column
-    var sx = Math.floor(cx), sz = Math.floor(cz);
-    var sy = topYAt(sx, sz);
-    spawnPoint.set(sx + 0.5, (sy === null ? 12 : sy + 1) + 0.02, sz + 0.5);
-  }
-
-  // ----- mesh rebuild -------------------------------------------------
-  var scratchColor = new THREE.Color();
-
-  function colorFor(type, faceIndex) {
-    if (type === GRASS) {
-      if (faceIndex === 2) return 0x7cc94f;
-      if (faceIndex === 3) return HEX[DIRT];
-      return 0x7a8b46;
+    // A few stone boulders poking through the turf give the surface something
+    // to read against at a distance.
+    var boulders = 3 + Math.floor(rand() * 3);
+    for (var b = 0; b < boulders; b++) {
+      var bx = 3 + Math.floor(rand() * (this.w - 6));
+      var bz = 3 + Math.floor(rand() * (this.d - 6));
+      var base = this.surface[bx + bz * this.w];
+      if (base < 0) continue;
+      this.cells[this.index(bx, base, bz)] = BLOCK.STONE;
+      this.cells[this.index(bx, base + 1, bz)] = BLOCK.STONE;
+      if (rand() > 0.5) this.cells[this.index(bx + 1, base, bz)] = BLOCK.STONE;
     }
-    return HEX[type] || 0xffffff;
+
+    this.dirty = true;
   }
 
-  function rebuild() {
-    var pos = [], nor = [], col = [];
-    var order = [0, 1, 2, 0, 2, 3];
-
-    blocks.forEach(function (b) {
-      var variation = 1 + (((b.x * 13 + b.y * 7 + b.z * 3) % 7) - 3) * 0.012;
-      for (var f = 0; f < 6; f++) {
-        var face = FACE_DEFS[f];
-        if (opaqueAt(b.x + face.n[0], b.y + face.n[1], b.z + face.n[2])) continue;
-        scratchColor.setHex(colorFor(b.t, f)).multiplyScalar(face.s * variation);
-        var r = scratchColor.r, g = scratchColor.g, bl = scratchColor.b;
-        for (var q = 0; q < 6; q++) {
-          var corner = face.v[order[q]];
-          pos.push(b.x + corner[0], b.y + corner[1], b.z + corner[2]);
-          nor.push(face.n[0], face.n[1], face.n[2]);
-          col.push(r, g, bl);
+  spawnPoint() {
+    var x = this.centre.x;
+    var z = this.centre.z;
+    // Walk outwards from the centre until we stand on something solid.
+    for (var r = 0; r < Math.max(this.w, this.d); r++) {
+      for (var ox = -r; ox <= r; ox++) {
+        for (var oz = -r; oz <= r; oz++) {
+          var px = x + ox;
+          var pz = z + oz;
+          var top = this.columnTop(px, pz);
+          if (top > 0 && this.get(px, top + 1, pz) === BLOCK.AIR) {
+            return { x: px + 0.5, y: top + 1.02, z: pz + 0.5 };
+          }
         }
       }
+    }
+    return { x: x + 0.5, y: 16, z: z + 0.5 };
+  }
+
+  // ---- plants -------------------------------------------------------------
+  // A plant is a small state machine standing on a grass block. It writes its
+  // own blocks into the world as it grows, so the flower you harvest is made of
+  // the same voxels as the hill it grows on.
+
+  plantSeed(x, y, z) {
+    var plant = {
+      id: ++this.nextPlantId,
+      x: x,
+      y: y,
+      z: z,
+      stage: 0,
+      timer: 0,
+      star: false,
+      grown: false,
+      headY: y + 2,
+      cells: []
+    };
+    this.plants.push(plant);
+    this.set(x, y, z, BLOCK.SEED);
+    this.registerCell(plant, x, y, z);
+    return plant;
+  }
+
+  registerCell(plant, x, y, z) {
+    this.plantsByCell.set(this.index(x, y, z), plant);
+    for (var i = 0; i < plant.cells.length; i++) {
+      if (plant.cells[i][0] === x && plant.cells[i][1] === y && plant.cells[i][2] === z) return;
+    }
+    plant.cells.push([x, y, z]);
+  }
+
+  plantAt(x, y, z) {
+    if (!this.inside(x, y, z)) return null;
+    return this.plantsByCell.get(this.index(x, y, z)) || null;
+  }
+
+  advancePlants(dt, onGrown) {
+    for (var i = 0; i < this.plants.length; i++) {
+      var plant = this.plants[i];
+      if (plant.stage >= 3) continue;
+      plant.timer += dt;
+      if (plant.timer >= CONFIG.stageSeconds[plant.stage]) this.growPlant(plant, onGrown);
+    }
+  }
+
+  growPlant(plant, onGrown) {
+    if (plant.stage >= 3) return;
+    plant.stage += 1;
+
+    if (plant.stage === 1) {
+      this.set(plant.x, plant.y, plant.z, BLOCK.SPROUT);
+      return;
+    }
+
+    if (plant.stage === 2) {
+      this.set(plant.x, plant.y, plant.z, BLOCK.STEM);
+      if (this.get(plant.x, plant.y + 1, plant.z) === BLOCK.AIR) {
+        this.set(plant.x, plant.y + 1, plant.z, BLOCK.STEM);
+        this.registerCell(plant, plant.x, plant.y + 1, plant.z);
+      }
+      return;
+    }
+
+    var headY = plant.y + 2;
+    if (this.get(plant.x, headY, plant.z) !== BLOCK.AIR) {
+      plant.stage = 2;
+      return;
+    }
+    this.grownFlowers += 1;
+    plant.star = this.grownFlowers % CONFIG.starEvery === 0;
+    plant.headY = headY;
+    plant.grown = true;
+    this.set(plant.x, headY, plant.z, plant.star ? BLOCK.STARBLOOM : BLOCK.FLOWER);
+    this.registerCell(plant, plant.x, headY, plant.z);
+    if (onGrown) onGrown(plant);
+  }
+
+  removePlant(plant) {
+    for (var i = 0; i < plant.cells.length; i++) {
+      var cell = plant.cells[i];
+      if (this.get(cell[0], cell[1], cell[2]) !== BLOCK.AIR) {
+        this.set(cell[0], cell[1], cell[2], BLOCK.AIR);
+      }
+      this.plantsByCell.delete(this.index(cell[0], cell[1], cell[2]));
+    }
+    var at = this.plants.indexOf(plant);
+    if (at !== -1) this.plants.splice(at, 1);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// The block atlas is painted in code on a canvas: no image files, no network.
+// 16px tiles, 4 x 4 of them, read with nearest filtering so it stays crisp.
+// ---------------------------------------------------------------------------
+
+var TILE = 16;
+var ATLAS_COLS = 4;
+var ATLAS_ROWS = 4;
+
+function paintAtlas() {
+  var canvas = document.createElement('canvas');
+  canvas.width = ATLAS_COLS * TILE;
+  canvas.height = ATLAS_ROWS * TILE;
+  var g = canvas.getContext('2d');
+  g.imageSmoothingEnabled = false;
+
+  function tileOrigin(index) {
+    return { x: (index % ATLAS_COLS) * TILE, y: Math.floor(index / ATLAS_COLS) * TILE };
+  }
+
+  function fillTile(index, color) {
+    var o = tileOrigin(index);
+    g.fillStyle = color;
+    g.fillRect(o.x, o.y, TILE, TILE);
+  }
+
+  function speckle(index, color, count, rand) {
+    var o = tileOrigin(index);
+    g.fillStyle = color;
+    for (var i = 0; i < count; i++) {
+      g.fillRect(o.x + Math.floor(rand() * TILE), o.y + Math.floor(rand() * TILE), 1, 1);
+    }
+  }
+
+  var rand = mulberry32(1337);
+
+  fillTile(0, '#4f8544');
+  speckle(0, '#3f6f39', 60, rand);
+  speckle(0, '#68a357', 40, rand);
+  speckle(0, '#82c06a', 18, rand);
+
+  fillTile(2, '#5d3f2a');
+  speckle(2, '#4c3322', 70, rand);
+  speckle(2, '#704b32', 40, rand);
+
+  // grass side: dirt, with a ragged green fringe along the top
+  fillTile(1, '#5d3f2a');
+  speckle(1, '#4c3322', 60, rand);
+  speckle(1, '#704b32', 30, rand);
+  g.fillStyle = '#4f8544';
+  g.fillRect(tileOrigin(1).x, tileOrigin(1).y, TILE, 3);
+  for (var i = 0; i < TILE; i += 1) {
+    var drop = Math.floor(rand() * 3);
+    g.fillRect(tileOrigin(1).x + i, tileOrigin(1).y + 3, 1, drop);
+  }
+
+  fillTile(3, '#7c7c8a');
+  speckle(3, '#6a6a78', 70, rand);
+  speckle(3, '#90909e', 40, rand);
+  g.fillStyle = '#5c5c69';
+  g.fillRect(tileOrigin(3).x + 3, tileOrigin(3).y + 6, 6, 1);
+  g.fillRect(tileOrigin(3).x + 8, tileOrigin(3).y + 7, 1, 4);
+
+  // plants: transparent tiles with a hand-placed pixel sprout
+  function clearTile(index) {
+    var o = tileOrigin(index);
+    g.clearRect(o.x, o.y, TILE, TILE);
+  }
+
+  function px(index, x, y, color, w, h) {
+    var o = tileOrigin(index);
+    g.fillStyle = color;
+    g.fillRect(o.x + x, o.y + y, w || 1, h || 1);
+  }
+
+  clearTile(4);
+  px(4, 7, 9, '#4e8c3e', 3, 6);
+  px(4, 5, 9, '#7fc45e', 2, 2);
+  px(4, 9, 11, '#7fc45e', 2, 2);
+  px(4, 7, 8, '#cfe98a', 2, 1);
+
+  clearTile(5);
+  px(5, 6, 5, '#5aa346', 4, 10);
+  px(5, 3, 8, '#7fc45e', 4, 3);
+  px(5, 9, 6, '#7fc45e', 4, 3);
+  px(5, 6, 3, '#cfe98a', 4, 2);
+
+  clearTile(6);
+  px(6, 6, 1, '#4e8c3e', 4, 14);
+  px(6, 3, 5, '#68b04e', 4, 3);
+  px(6, 9, 8, '#68b04e', 4, 3);
+  px(6, 5, 2, '#9edb74', 2, 3);
+
+  // a flower head is a solid block: petals all over the top, a calyx on the side
+  fillTile(7, '#e98fb4');
+  speckle(7, '#d97aa2', 46, rand);
+  speckle(7, '#ffc7dd', 30, rand);
+  px(7, 5, 2, '#ffd6e6', 6, 3);
+  px(7, 5, 11, '#ffd6e6', 6, 3);
+  px(7, 2, 5, '#ffd6e6', 3, 6);
+  px(7, 11, 5, '#ffd6e6', 3, 6);
+  px(7, 3, 3, '#ffe4ef', 2, 2);
+  px(7, 12, 12, '#ffe4ef', 2, 2);
+  px(7, 6, 6, '#ffd76b', 4, 4);
+  px(7, 7, 7, '#fff3c4', 2, 2);
+
+  fillTile(8, '#e98fb4');
+  speckle(8, '#d97aa2', 54, rand);
+  speckle(8, '#ffc7dd', 30, rand);
+  px(8, 0, 11, '#4e8c3e', 16, 5);
+  px(8, 0, 10, '#6bb054', 16, 2);
+  px(8, 2, 9, '#6bb054', 2, 2);
+  px(8, 12, 9, '#6bb054', 2, 2);
+  px(8, 6, 4, '#ffd76b', 4, 4);
+  px(8, 7, 5, '#fff3c4', 2, 2);
+
+  // the gold of a Starbloom head: bright enough to read as a light source
+  fillTile(9, '#ffcf6b');
+  speckle(9, '#ffe9a8', 50, rand);
+  speckle(9, '#ff9a4d', 34, rand);
+  px(9, 6, 6, '#fff6d8', 4, 4);
+  px(9, 7, 4, '#fff0bd', 2, 8);
+  px(9, 4, 7, '#fff0bd', 8, 2);
+
+  var texture = new THREE.CanvasTexture(canvas);
+  texture.magFilter = THREE.NearestFilter;
+  texture.minFilter = THREE.NearestFilter;
+  texture.generateMipmaps = false;
+  texture.encoding = THREE.sRGBEncoding;
+  return { texture: texture, canvas: canvas };
+}
+
+function makeGlowTexture() {
+  var size = 64;
+  var canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  var g = canvas.getContext('2d');
+  var gradient = g.createRadialGradient(size / 2, size / 2, 1, size / 2, size / 2, size / 2);
+  gradient.addColorStop(0, 'rgba(255, 246, 214, 1)');
+  gradient.addColorStop(0.28, 'rgba(255, 214, 120, 0.85)');
+  gradient.addColorStop(0.6, 'rgba(255, 158, 90, 0.28)');
+  gradient.addColorStop(1, 'rgba(255, 120, 80, 0)');
+  g.fillStyle = gradient;
+  g.fillRect(0, 0, size, size);
+  var texture = new THREE.CanvasTexture(canvas);
+  texture.encoding = THREE.sRGBEncoding;
+  return texture;
+}
+
+// ---------------------------------------------------------------------------
+// Terrain mesh: one opaque pass for the cubes and one alpha-tested pass for the
+// crossed plant quads. Rebuilt whenever a block changes; the island is small
+// enough that a full rebuild costs a frame's spare change.
+// ---------------------------------------------------------------------------
+
+var FACE_LIST = [
+  { dir: [1, 0, 0], corners: [[1, 0, 0], [1, 1, 0], [1, 1, 1], [1, 0, 1]], shade: 'side' },
+  { dir: [-1, 0, 0], corners: [[0, 0, 1], [0, 1, 1], [0, 1, 0], [0, 0, 0]], shade: 'side' },
+  { dir: [0, 1, 0], corners: [[0, 1, 0], [0, 1, 1], [1, 1, 1], [1, 1, 0]], shade: 'top' },
+  { dir: [0, -1, 0], corners: [[0, 0, 1], [0, 0, 0], [1, 0, 0], [1, 0, 1]], shade: 'bottom' },
+  { dir: [0, 0, 1], corners: [[1, 0, 1], [1, 1, 1], [0, 1, 1], [0, 0, 1]], shade: 'side' },
+  { dir: [0, 0, -1], corners: [[0, 0, 0], [0, 1, 0], [1, 1, 0], [1, 0, 0]], shade: 'side' }
+];
+
+class WorldMesh {
+  constructor(atlas) {
+    this.atlas = atlas;
+    this.group = new THREE.Group();
+    this.solidMaterial = new THREE.MeshLambertMaterial({ map: atlas.texture });
+    this.plantMaterial = new THREE.MeshLambertMaterial({
+      map: atlas.texture,
+      alphaTest: 0.5,
+      side: THREE.DoubleSide
     });
-
-    var geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-    geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
-    geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
-    geo.computeBoundingSphere();
-
-    if (blockMesh) {
-      blockMesh.geometry.dispose();
-      blockMesh.geometry = geo;
-    } else {
-      blockMesh = new THREE.Mesh(geo, blockMaterial);
-      blockMesh.frustumCulled = false;
-      scene.add(blockMesh);
-    }
+    this.meshes = [];
   }
 
-  // ------------------------------------------------------------------
-  // Clouds (pure decoration)
-  // ------------------------------------------------------------------
-  var clouds = [];
-  (function makeClouds() {
-    var mat = new THREE.MeshLambertMaterial({ color: 0xffffff });
-    var geo = new THREE.BoxGeometry(1, 1, 1);
-    for (var i = 0; i < 9; i++) {
-      var g = new THREE.Group();
-      var n = 2 + Math.floor(rand() * 3);
-      for (var j = 0; j < n; j++) {
-        var m = new THREE.Mesh(geo, mat);
-        m.scale.set(2.4 + rand() * 3.2, 0.8 + rand() * 0.5, 1.6 + rand() * 2.2);
-        m.position.set(j * 2.1 - n, rand() * 0.6, (rand() - 0.5) * 2.4);
-        g.add(m);
+  tileUv(tileIndex) {
+    var col = tileIndex % ATLAS_COLS;
+    var row = Math.floor(tileIndex / ATLAS_COLS);
+    var inset = 0.35;
+    var u0 = (col * TILE + inset) / (ATLAS_COLS * TILE);
+    var u1 = ((col + 1) * TILE - inset) / (ATLAS_COLS * TILE);
+    var v0 = 1 - (((row + 1) * TILE - inset) / (ATLAS_ROWS * TILE));
+    var v1 = 1 - ((row * TILE + inset) / (ATLAS_ROWS * TILE));
+    return [u0, v0, u1, v1];
+  }
+
+  rebuild(world) {
+    for (var i = 0; i < this.meshes.length; i++) {
+      this.group.remove(this.meshes[i]);
+      this.meshes[i].geometry.dispose();
+    }
+    this.meshes = [];
+
+    var solid = { pos: [], uv: [], nrm: [] };
+    var plants = { pos: [], uv: [], nrm: [] };
+
+    for (var x = 0; x < world.w; x++) {
+      for (var z = 0; z < world.d; z++) {
+        for (var y = 0; y < world.h; y++) {
+          var id = world.get(x, y, z);
+          if (id === BLOCK.AIR) continue;
+          var info = BLOCK_INFO[id];
+          if (!info) continue;
+
+          if (info.plant) {
+            this.addPlantQuads(plants, x, y, z, info);
+          } else if (info.head) {
+            this.addCube(solid, world, x, y, z, info.tiles, id);
+          } else {
+            this.addCube(solid, world, x, y, z, info.tiles, id);
+          }
+        }
       }
-      var a = rand() * Math.PI * 2, d = 26 + rand() * 26;
-      g.position.set(GX / 2 + Math.cos(a) * d, 15 + rand() * 10, GZ / 2 + Math.sin(a) * d);
-      g.userData.speed = 0.25 + rand() * 0.5;
-      scene.add(g);
-      clouds.push(g);
     }
-  })();
 
-  // ------------------------------------------------------------------
-  // Player
-  // ------------------------------------------------------------------
-  var player = {
-    pos: new THREE.Vector3(11.5, 12, 11.5), // feet
-    vel: new THREE.Vector3(),
-    yaw: 0,
-    pitch: 0,
-    onGround: false
-  };
-
-  var keys = Object.create(null);
-
-  var state = {
-    playing: false,
-    paused: false,
-    lives: START_LIVES,
-    score: 0,
-    seeds: START_SEEDS,
-    blooms: 0,
-    bloomCount: 0,
-    inventory: {},
-    selected: DIRT
-  };
-
-  // ------------------------------------------------------------------
-  // HUD
-  // ------------------------------------------------------------------
-  var toastTimer = 0;
-  function toast(msg) {
-    elToast.textContent = msg;
-    elToast.classList.add('visible');
-    clearTimeout(toastTimer);
-    toastTimer = setTimeout(function () { elToast.classList.remove('visible'); }, 2200);
+    this.meshes.push(this.makeMesh(solid, this.solidMaterial));
+    this.meshes.push(this.makeMesh(plants, this.plantMaterial));
+    for (var m = 0; m < this.meshes.length; m++) this.group.add(this.meshes[m]);
+    return this.group;
   }
 
-  function updateHUD() {
-    elSeeds.textContent = String(state.seeds);
-    elBlooms.textContent = String(state.blooms);
-    elLives.textContent = String(state.lives);
-    elScore.textContent = String(state.score);
-    var inv = state.inventory[state.selected] || 0;
-    elGoal.textContent = 'Placing ' + NAMES[state.selected] + ' x' + inv +
-      ' (1/2/3 picks) · E sows a seed · ' + WIN_BLOOMS + ' Starblooms to win';
+  makeMesh(buffers, material) {
+    var geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(buffers.pos, 3));
+    geometry.setAttribute('uv', new THREE.Float32BufferAttribute(buffers.uv, 2));
+    geometry.setAttribute('normal', new THREE.Float32BufferAttribute(buffers.nrm, 3));
+    var mesh = new THREE.Mesh(geometry, material);
+    mesh.frustumCulled = false;
+    return mesh;
   }
 
-  // ------------------------------------------------------------------
-  // Collision
-  // ------------------------------------------------------------------
-  function collides(px, py, pz) {
-    var x0 = Math.floor(px - PLAYER_R + 1e-4), x1 = Math.floor(px + PLAYER_R - 1e-4);
-    var y0 = Math.floor(py + 1e-4), y1 = Math.floor(py + PLAYER_H - 1e-4);
-    var z0 = Math.floor(pz - PLAYER_R + 1e-4), z1 = Math.floor(pz + PLAYER_R - 1e-4);
-    for (var x = x0; x <= x1; x++) {
-      for (var y = y0; y <= y1; y++) {
-        for (var z = z0; z <= z1; z++) {
-          if (solidAt(x, y, z)) return true;
+  addCube(buf, world, x, y, z, tiles, id) {
+    var faceShade = { top: 1.0, side: 0.82, bottom: 0.6 };
+    for (var f = 0; f < FACE_LIST.length; f++) {
+      var face = FACE_LIST[f];
+      var nx = x + face.dir[0];
+      var ny = y + face.dir[1];
+      var nz = z + face.dir[2];
+      if (world.isOpaque(nx, ny, nz)) continue;
+
+      var tileIndex = tiles[face.shade] !== undefined ? tiles[face.shade] : tiles.side;
+      var uv = this.tileUv(tileIndex);
+      var shade = faceShade[face.shade];
+      var corners = face.corners;
+      var uvCorners = [[uv[0], uv[3]], [uv[0], uv[1]], [uv[2], uv[1]], [uv[2], uv[3]]];
+      var verts = [];
+      for (var c = 0; c < 4; c++) {
+        verts.push([
+          x + corners[c][0],
+          y + corners[c][1],
+          z + corners[c][2]
+        ]);
+      }
+      var order = [0, 1, 2, 0, 2, 3];
+      for (var k = 0; k < order.length; k++) {
+        var vi = order[k];
+        buf.pos.push(verts[vi][0], verts[vi][1], verts[vi][2]);
+        buf.uv.push(uvCorners[vi][0], uvCorners[vi][1]);
+        buf.nrm.push(face.dir[0], face.dir[1], face.dir[2]);
+      }
+      // Bake a soft top-light into the vertex colours via a per-face material
+      // tint is not available, so the shading stays in the normals for now.
+    }
+  }
+
+  addPlantQuads(buf, x, y, z, info) {
+    var uv = this.tileUv(info.tile);
+    var height = info.height || 0.8;
+    var inset = 0.14;
+    var x0 = x + inset, x1 = x + 1 - inset;
+    var z0 = z + inset, z1 = z + 1 - inset;
+    var y0 = y, y1 = y + height;
+    var cx = x + 0.5, cz = z + 0.5;
+
+    var quads = [
+      [[x0, y0, z0], [x0, y1, z0], [x1, y1, z1], [x1, y0, z1], [0, 1, 0]],
+      [[x1, y0, z0], [x1, y1, z0], [x0, y1, z1], [x0, y0, z1], [0, 1, 0]]
+    ];
+    for (var q = 0; q < quads.length; q++) {
+      var quad = quads[q];
+      var uvCorners = [[uv[0], uv[3]], [uv[0], uv[1]], [uv[2], uv[1]], [uv[2], uv[3]]];
+      var order = [0, 1, 2, 0, 2, 3];
+      for (var k = 0; k < order.length; k++) {
+        var v = quad[order[k]];
+        buf.pos.push(v[0], v[1], v[2]);
+        buf.uv.push(uvCorners[order[k]][0], uvCorners[order[k]][1]);
+        buf.nrm.push(0, 1, 0);
+      }
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Voxel ray picking: walk the grid with a DDA so the crosshair can name the
+// block under it and the face to place against.
+// ---------------------------------------------------------------------------
+
+function raycastVoxel(world, origin, direction, maxDistance) {
+  var x = Math.floor(origin.x);
+  var y = Math.floor(origin.y);
+  var z = Math.floor(origin.z);
+
+  var stepX = direction.x > 0 ? 1 : -1;
+  var stepY = direction.y > 0 ? 1 : -1;
+  var stepZ = direction.z > 0 ? 1 : -1;
+
+  var tDeltaX = direction.x !== 0 ? Math.abs(1 / direction.x) : Infinity;
+  var tDeltaY = direction.y !== 0 ? Math.abs(1 / direction.y) : Infinity;
+  var tDeltaZ = direction.z !== 0 ? Math.abs(1 / direction.z) : Infinity;
+
+  var tMaxX = direction.x !== 0 ? ((direction.x > 0 ? x + 1 - origin.x : origin.x - x) * tDeltaX) : Infinity;
+  var tMaxY = direction.y !== 0 ? ((direction.y > 0 ? y + 1 - origin.y : origin.y - y) * tDeltaY) : Infinity;
+  var tMaxZ = direction.z !== 0 ? ((direction.z > 0 ? z + 1 - origin.z : origin.z - z) * tDeltaZ) : Infinity;
+
+  var normal = { x: 0, y: 0, z: 0 };
+  var distance = 0;
+
+  for (var i = 0; i < 128; i++) {
+    if (world.inside(x, y, z) && world.get(x, y, z) !== BLOCK.AIR) {
+      return { x: x, y: y, z: z, nx: normal.x, ny: normal.y, nz: normal.z, distance: distance };
+    }
+    if (tMaxX < tMaxY && tMaxX < tMaxZ) {
+      x += stepX;
+      distance = tMaxX;
+      tMaxX += tDeltaX;
+      normal = { x: -stepX, y: 0, z: 0 };
+    } else if (tMaxY < tMaxZ) {
+      y += stepY;
+      distance = tMaxY;
+      tMaxY += tDeltaY;
+      normal = { x: 0, y: -stepY, z: 0 };
+    } else {
+      z += stepZ;
+      distance = tMaxZ;
+      tMaxZ += tDeltaZ;
+      normal = { x: 0, y: 0, z: -stepZ };
+    }
+    if (distance > maxDistance) return null;
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// The player: an AABB that walks, jumps and falls, with per-axis resolution so
+// sliding along a stone wall feels ordinary rather than sticky.
+// ---------------------------------------------------------------------------
+
+class Player {
+  constructor(world) {
+    this.world = world;
+    this.pos = new THREE.Vector3(12, 20, 12);
+    this.vel = new THREE.Vector3(0, 0, 0);
+    this.yaw = 0;
+    this.pitch = 0;
+    this.onGround = false;
+    this.walkPhase = 0;
+  }
+
+  respawn() {
+    var spawn = this.world.spawnPoint();
+    this.pos.set(spawn.x, spawn.y, spawn.z);
+    this.vel.set(0, 0, 0);
+    this.onGround = false;
+  }
+
+  overlapsWorld(world) {
+    var minX = Math.floor(this.pos.x - CONFIG.playerRadius);
+    var maxX = Math.floor(this.pos.x + CONFIG.playerRadius);
+    var minY = Math.floor(this.pos.y);
+    var maxY = Math.floor(this.pos.y + CONFIG.playerHeight);
+    var minZ = Math.floor(this.pos.z - CONFIG.playerRadius);
+    var maxZ = Math.floor(this.pos.z + CONFIG.playerRadius);
+    for (var x = minX; x <= maxX; x++) {
+      for (var y = minY; y <= maxY; y++) {
+        for (var z = minZ; z <= maxZ; z++) {
+          if (world.isSolid(x, y, z)) return true;
         }
       }
     }
     return false;
   }
 
-  function overlapsPlayer(cell) {
-    var minX = player.pos.x - PLAYER_R, maxX = player.pos.x + PLAYER_R;
-    var minY = player.pos.y, maxY = player.pos.y + PLAYER_H;
-    var minZ = player.pos.z - PLAYER_R, maxZ = player.pos.z + PLAYER_R;
-    return (cell.x + 1 > minX && cell.x < maxX &&
-            cell.y + 1 > minY && cell.y < maxY &&
-            cell.z + 1 > minZ && cell.z < maxZ);
+  moveAxis(axis, amount) {
+    if (amount === 0) return false;
+    this.pos[axis] += amount;
+    if (this.overlapsWorld(this.world)) {
+      this.pos[axis] -= amount;
+      return true;
+    }
+    return false;
   }
 
-  function moveAndCollide(dx, dy, dz) {
-    var dist = Math.max(Math.abs(dx), Math.abs(dy), Math.abs(dz));
-    var steps = Math.max(1, Math.ceil(dist / 0.2));
-    var sx = dx / steps, sy = dy / steps, sz = dz / steps;
-    var grounded = player.onGround;   // state from the previous frame
-    player.onGround = false;
+  update(dt, input) {
+    var speed = input.run ? CONFIG.runSpeed : CONFIG.walkSpeed;
+    var forward = (input.forward ? 1 : 0) - (input.back ? 1 : 0);
+    var strafe = (input.right ? 1 : 0) - (input.left ? 1 : 0);
+    var len = Math.hypot(forward, strafe) || 1;
+    forward /= len;
+    strafe /= len;
 
-    for (var i = 0; i < steps; i++) {
-      if (sx !== 0) {
-        var nx = player.pos.x + sx;
-        if (!collides(nx, player.pos.y, player.pos.z)) player.pos.x = nx;
-        else if (grounded && !collides(nx, player.pos.y + 1.0, player.pos.z)) {
-          player.pos.y += 1.0; player.pos.x = nx;
-        } else player.vel.x = 0;
+    var sin = Math.sin(this.yaw);
+    var cos = Math.cos(this.yaw);
+    // yaw 0 looks down -z; the camera's forward is (-sin, 0, -cos)
+    var wishX = (-sin * forward + cos * strafe) * speed;
+    var wishZ = (-cos * forward - sin * strafe) * speed;
+
+    this.vel.y -= CONFIG.gravity * dt;
+    if (input.jump && this.onGround) {
+      this.vel.y = CONFIG.jumpSpeed;
+      this.onGround = false;
+    }
+
+    var blockedX = this.moveAxis('x', wishX * dt);
+    var blockedZ = this.moveAxis('z', wishZ * dt);
+    if (blockedX) this.vel.x = 0;
+    if (blockedZ) this.vel.z = 0;
+
+    var blockedY = this.moveAxis('y', this.vel.y * dt);
+    if (blockedY) {
+      if (this.vel.y < 0) this.onGround = true;
+      this.vel.y = 0;
+    } else {
+      this.onGround = false;
+    }
+
+    var moving = Math.abs(wishX) + Math.abs(wishZ) > 0.1;
+    this.walkPhase += dt * (moving ? (input.run ? 12 : 8) : 0);
+  }
+
+  eyePosition() {
+    return new THREE.Vector3(
+      this.pos.x,
+      this.pos.y + CONFIG.eyeHeight + Math.sin(this.walkPhase) * 0.035,
+      this.pos.z
+    );
+  }
+
+  lookDirection() {
+    var cp = Math.cos(this.pitch);
+    return new THREE.Vector3(
+      -Math.sin(this.yaw) * cp,
+      Math.sin(this.pitch),
+      -Math.cos(this.yaw) * cp
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// The game: renderer, dusk sky, lights, input, and the block actions. Part 2
+// adds the plants that grow, the Starblooms and the HUD.
+// ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// Sparkle bursts: a single recycled Points cloud, used for every effect.
+// ---------------------------------------------------------------------------
+
+class SparkField {
+  constructor(glowTexture, max) {
+    this.max = max || 480;
+    this.positions = new Float32Array(this.max * 3);
+    this.colors = new Float32Array(this.max * 3);
+    this.velocities = new Float32Array(this.max * 3);
+    this.life = new Float32Array(this.max);
+    for (var i = 0; i < this.max; i++) this.positions[i * 3 + 1] = -999;
+
+    var geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(this.positions, 3));
+    geometry.setAttribute('color', new THREE.BufferAttribute(this.colors, 3));
+    var material = new THREE.PointsMaterial({
+      size: 0.2,
+      map: glowTexture,
+      vertexColors: true,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      sizeAttenuation: true
+    });
+    this.points = new THREE.Points(geometry, material);
+    this.points.frustumCulled = false;
+    this.cursor = 0;
+    this.tint = new THREE.Color();
+  }
+
+  burst(position, count, color, speed) {
+    this.tint.set(color);
+    for (var i = 0; i < count; i++) {
+      var slot = this.cursor++ % this.max;
+      var p = slot * 3;
+      this.positions[p] = position.x + (Math.random() - 0.5) * 0.4;
+      this.positions[p + 1] = position.y + (Math.random() - 0.5) * 0.4;
+      this.positions[p + 2] = position.z + (Math.random() - 0.5) * 0.4;
+      this.velocities[p] = (Math.random() - 0.5) * speed;
+      this.velocities[p + 1] = Math.random() * speed * 0.8 + 0.5;
+      this.velocities[p + 2] = (Math.random() - 0.5) * speed;
+      this.colors[p] = this.tint.r;
+      this.colors[p + 1] = this.tint.g;
+      this.colors[p + 2] = this.tint.b;
+      this.life[slot] = 0.6 + Math.random() * 0.7;
+    }
+    this.points.geometry.attributes.position.needsUpdate = true;
+    this.points.geometry.attributes.color.needsUpdate = true;
+  }
+
+  update(dt) {
+    var moved = false;
+    for (var i = 0; i < this.max; i++) {
+      if (this.life[i] <= 0) continue;
+      this.life[i] -= dt;
+      var p = i * 3;
+      if (this.life[i] <= 0) {
+        this.positions[p + 1] = -999;
+        moved = true;
+        continue;
       }
-      if (sz !== 0) {
-        var nz = player.pos.z + sz;
-        if (!collides(player.pos.x, player.pos.y, nz)) player.pos.z = nz;
-        else if (grounded && !collides(player.pos.x, player.pos.y + 1.0, nz)) {
-          player.pos.y += 1.0; player.pos.z = nz;
-        } else player.vel.z = 0;
+      this.velocities[p + 1] -= 5.5 * dt;
+      this.positions[p] += this.velocities[p] * dt;
+      this.positions[p + 1] += this.velocities[p + 1] * dt;
+      this.positions[p + 2] += this.velocities[p + 2] * dt;
+      moved = true;
+    }
+    if (moved) this.points.geometry.attributes.position.needsUpdate = true;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Sound: every effect is a small synthesised tone or noise burst, so the game
+// loads no audio files and plays nothing over the network.
+// ---------------------------------------------------------------------------
+
+class SoundKit {
+  constructor() {
+    this.ctx = null;
+    this.master = null;
+    this.ready = false;
+  }
+
+  unlock() {
+    if (this.ready) return;
+    var AudioCtor = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtor) return;
+    try {
+      this.ctx = new AudioCtor();
+      this.master = this.ctx.createGain();
+      this.master.gain.value = 0.14;
+      this.master.connect(this.ctx.destination);
+      this.ready = true;
+    } catch (error) {
+      this.ready = false;
+    }
+    if (this.ctx && this.ctx.state === 'suspended') this.ctx.resume();
+  }
+
+  tone(frequency, duration, type, volume, delay) {
+    if (!this.ready) return;
+    var ctx = this.ctx;
+    var start = ctx.currentTime + (delay || 0);
+    var osc = ctx.createOscillator();
+    var gain = ctx.createGain();
+    osc.type = type || 'sine';
+    osc.frequency.setValueAtTime(frequency, start);
+    gain.gain.setValueAtTime(0.0001, start);
+    gain.gain.exponentialRampToValueAtTime(volume || 0.2, start + 0.01);
+    gain.gain.exponentialRampToValueAtTime(0.0001, start + duration);
+    osc.connect(gain);
+    gain.connect(this.master);
+    osc.start(start);
+    osc.stop(start + duration + 0.05);
+  }
+
+  noise(duration, volume, cutoff) {
+    if (!this.ready) return;
+    var ctx = this.ctx;
+    var length = Math.floor(ctx.sampleRate * duration);
+    var buffer = ctx.createBuffer(1, length, ctx.sampleRate);
+    var data = buffer.getChannelData(0);
+    for (var i = 0; i < length; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / length);
+    var source = ctx.createBufferSource();
+    source.buffer = buffer;
+    var filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.value = cutoff || 1200;
+    var gain = ctx.createGain();
+    gain.gain.value = volume || 0.3;
+    source.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.master);
+    source.start();
+  }
+
+  breakBlock() { this.noise(0.14, 0.35, 900); }
+  place() { this.tone(190, 0.09, 'square', 0.12); }
+  plant() { this.tone(520, 0.12, 'triangle', 0.12); this.tone(780, 0.18, 'sine', 0.08, 0.06); }
+  flower() { this.tone(880, 0.22, 'sine', 0.09); }
+  harvest() { this.tone(430, 0.12, 'triangle', 0.1); }
+  star() {
+    var notes = [523, 659, 784, 1046];
+    for (var i = 0; i < notes.length; i++) this.tone(notes[i], 0.5, 'sine', 0.13, i * 0.07);
+  }
+  fall() { this.tone(140, 0.5, 'sine', 0.18); this.noise(0.4, 0.2, 500); }
+  win() {
+    var notes = [523, 659, 784, 1046, 1318];
+    for (var i = 0; i < notes.length; i++) this.tone(notes[i], 0.7, 'sine', 0.12, i * 0.12);
+  }
+  lose() { this.tone(220, 0.9, 'sine', 0.16); this.tone(146, 1.1, 'sine', 0.14, 0.12); }
+}
+
+class VoxelBloom {
+  constructor(canvas) {
+    this.canvas = canvas;
+    this.renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: true, powerPreference: 'high-performance' });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setSize(window.innerWidth, window.innerHeight, false);
+    this.renderer.outputEncoding = THREE.sRGBEncoding;
+
+    this.scene = new THREE.Scene();
+    this.scene.background = this.makeSkyTexture();
+    this.scene.fog = new THREE.Fog(0x2b2340, 34, 78);
+
+    this.camera = new THREE.PerspectiveCamera(72, window.innerWidth / window.innerHeight, 0.1, 400);
+    this.camera.rotation.order = 'YXZ';
+
+    var hemi = new THREE.HemisphereLight(0x9fb0e0, 0x322a44, 1.1);
+    this.scene.add(hemi);
+    var ambient = new THREE.AmbientLight(0x5f5480, 0.35);
+    this.scene.add(ambient);
+    var sun = new THREE.DirectionalLight(0xffd9ae, 1.0);
+    sun.position.set(0.55, 1, 0.4).normalize().multiplyScalar(40);
+    this.scene.add(sun);
+    var fill = new THREE.DirectionalLight(0x9f8be8, 0.55);
+    fill.position.set(-0.6, 0.5, -0.7).normalize().multiplyScalar(30);
+    this.scene.add(fill);
+
+    this.atlas = paintAtlas();
+    this.world = new World(CONFIG.world);
+    this.worldMesh = new WorldMesh(this.atlas);
+    this.scene.add(this.worldMesh.group);
+
+    this.player = new Player(this.world);
+    this.seed = 1;
+
+    this.glowTexture = makeGlowTexture();
+    this.sparks = new SparkField(this.glowTexture, 480);
+    this.scene.add(this.sparks.points);
+    this.starGlows = new Map();
+    this.starGlowMaterial = new THREE.SpriteMaterial({
+      map: this.glowTexture,
+      color: 0xffde9a,
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false
+    });
+    this.sound = new SoundKit();
+    this.grownHandler = this.onPlantGrown.bind(this);
+    this.frames = 0;
+    this.firstFrame = false;
+
+    this.state = 'title';
+    this.inventory = { grass: 0, dirt: 0, stone: 0, seeds: CONFIG.startSeeds };
+    this.selected = 'grass';
+    this.score = 0;
+    this.blooms = 0;
+    this.lives = CONFIG.maxLives;
+    this.elapsed = 0;
+    this.breakCooldown = 0;
+
+    this.input = { forward: false, back: false, left: false, right: false, jump: false, run: false };
+    this.mouse = { left: false, right: false, locked: false };
+
+    this.highlight = this.makeHighlight();
+    this.scene.add(this.highlight);
+
+    this.ui = this.cacheUi();
+    this.bindEvents();
+    this.newWorld(this.seed);
+    this.refreshHud();
+    this.animate();
+  }
+
+  makeSkyTexture() {
+    var canvas = document.createElement('canvas');
+    canvas.width = 8;
+    canvas.height = 256;
+    var g = canvas.getContext('2d');
+    var gradient = g.createLinearGradient(0, 0, 0, 256);
+    gradient.addColorStop(0, '#120f24');
+    gradient.addColorStop(0.4, '#241c3d');
+    gradient.addColorStop(0.68, '#523a5e');
+    gradient.addColorStop(0.86, '#9a5a63');
+    gradient.addColorStop(1, '#3a2b45');
+    g.fillStyle = gradient;
+    g.fillRect(0, 0, 8, 256);
+    var texture = new THREE.CanvasTexture(canvas);
+    texture.encoding = THREE.sRGBEncoding;
+    return texture;
+  }
+
+  makeHighlight() {
+    var geometry = new THREE.EdgesGeometry(new THREE.BoxGeometry(1.004, 1.004, 1.004));
+    var material = new THREE.LineBasicMaterial({ color: 0xffe6a8, transparent: true, opacity: 0.85 });
+    var lines = new THREE.LineSegments(geometry, material);
+    lines.visible = false;
+    return lines;
+  }
+
+  cacheUi() {
+    return {
+      hud: document.getElementById('hud'),
+      title: document.getElementById('title'),
+      win: document.getElementById('win'),
+      lose: document.getElementById('lose'),
+      winScore: document.getElementById('win-score'),
+      winTime: document.getElementById('win-time'),
+      winFlowers: document.getElementById('win-flowers'),
+      loseKicker: document.getElementById('lose-kicker'),
+      loseScore: document.getElementById('lose-score'),
+      loseBlooms: document.getElementById('lose-blooms'),
+      loseTime: document.getElementById('lose-time'),
+      seeds: document.getElementById('seeds'),
+      blooms: document.getElementById('blooms'),
+      lives: document.getElementById('lives'),
+      score: document.getElementById('score'),
+      goal: document.getElementById('goal'),
+      toast: document.getElementById('toast'),
+      slotGrass: document.getElementById('slot-grass'),
+      slotDirt: document.getElementById('slot-dirt'),
+      slotStone: document.getElementById('slot-stone')
+    };
+  }
+
+  newWorld(seed) {
+    this.seed = seed >>> 0;
+    this.clearStarGlows();
+    this.world.generate(this.seed);
+    this.worldMesh.rebuild(this.world);
+    this.player = new Player(this.world);
+    this.player.respawn();
+    this.player.yaw = Math.PI * 0.15;
+    this.player.pitch = -0.12;
+    this.time = 0;
+    this.breakCooldown = 0;
+  }
+
+  startGame() {
+    this.sound.unlock();
+    this.state = 'play';
+    if (this.ui.title) this.ui.title.classList.add('hidden');
+    if (this.ui.win) this.ui.win.classList.add('hidden');
+    if (this.ui.lose) this.ui.lose.classList.add('hidden');
+    if (this.ui.hud) this.ui.hud.classList.add('on');
+    this.refreshHud();
+    if (this.canvas.requestPointerLock) this.canvas.requestPointerLock();
+  }
+
+  animate() {
+    var self = this;
+    var last = performance.now();
+    function frame(now) {
+      var dt = Math.min((now - last) / 1000, 0.05);
+      last = now;
+      self.update(dt);
+      self.render();
+      self.frames += 1;
+      if (window.__shot && !window.__shotReady) {
+        var needed = window.__shot.kind === 'start' ? 3 : 9;
+        if (self.frames >= needed) window.__markShotReady();
       }
-      if (sy !== 0) {
-        var ny = player.pos.y + sy;
-        if (!collides(player.pos.x, ny, player.pos.z)) player.pos.y = ny;
-        else {
-          if (sy < 0) { player.onGround = true; player.pos.y = Math.floor(ny) + 1; }
-          player.vel.y = 0;
-          sy = 0;
+      requestAnimationFrame(frame);
+    }
+    requestAnimationFrame(frame);
+  }
+
+  update(dt) {
+    this.time = (this.time || 0) + dt;
+    if (this.state === 'play') {
+      if (!this.isShot) {
+        this.elapsed += dt;
+        this.player.update(dt, this.input);
+        this.world.advancePlants(dt, this.grownHandler);
+        if (this.player.pos.y < CONFIG.fallLimit) {
+          this.lives -= 1;
+          this.sound.fall();
+          this.refreshHud();
+          if (this.lives > 0) {
+            this.toast('The island drops away beneath you.');
+            this.player.respawn();
+          } else {
+            this.loseGame('you fell off the island');
+          }
+        }
+        this.breakCooldown -= dt;
+        if (this.mouse.left && this.breakCooldown <= 0) {
+          this.tryBreak();
+          this.breakCooldown = 0.22;
         }
       }
+      this.updateHighlight();
+    } else {
+      this.updateTitleCamera(dt);
+    }
+    this.sparks.update(dt);
+    this.updateStarGlows(dt);
+    if (this.world.dirty) {
+      this.worldMesh.rebuild(this.world);
+      this.world.dirty = false;
     }
   }
 
-  // ------------------------------------------------------------------
-  // Plants / flowers
-  // ------------------------------------------------------------------
-  function addFlowerBlock(p, x, y, z, t) {
-    setBlock(x, y, z, t);
-    p.keys.push(key(x, y, z));
+  updateTitleCamera(dt) {
+    var centre = this.world.spawnPoint();
+    var radius = 19;
+    var angle = this.time * 0.1 + 0.6;
+    this.camera.position.set(
+      centre.x + Math.cos(angle) * radius,
+      centre.y + 9 + Math.sin(this.time * 0.18) * 1.5,
+      centre.z + Math.sin(angle) * radius
+    );
+    this.camera.lookAt(centre.x, centre.y + 1.5, centre.z);
   }
 
-  function buildFlower(p) {
-    for (var i = 0; i < p.keys.length; i++) blocks.delete(p.keys[i]);
-    p.keys.length = 0;
-
-    var x = p.x, y = p.y, z = p.z;
-    addFlowerBlock(p, x, y, z, STEM);
-    if (p.stage >= 1) addFlowerBlock(p, x, y + 1, z, STEM);
-    if (p.stage >= 2) addFlowerBlock(p, x, y + 2, z, p.star ? STAR : PETAL);
-    if (p.stage >= 3) {
-      var t = p.star ? STAR : PETAL;
-      addFlowerBlock(p, x + 1, y + 2, z, t);
-      addFlowerBlock(p, x - 1, y + 2, z, t);
-      addFlowerBlock(p, x, y + 2, z + 1, t);
-      addFlowerBlock(p, x, y + 2, z - 1, t);
-      if (p.star) {
-        var light = new THREE.PointLight(0xffcf4d, 1.15, 10, 2);
-        light.position.set(x + 0.5, y + 2.6, z + 0.5);
-        scene.add(light);
-        p.light = light;
-      }
-    }
-    rebuild();
-  }
-
-  function removePlant(p) {
-    for (var i = 0; i < p.keys.length; i++) blocks.delete(p.keys[i]);
-    p.keys.length = 0;
-    if (p.light) { scene.remove(p.light); p.light = null; }
-    var idx = plants.indexOf(p);
-    if (idx >= 0) plants.splice(idx, 1);
-    rebuild();
-  }
-
-  function findPlantByKey(k) {
-    for (var i = 0; i < plants.length; i++) {
-      if (plants[i].keys.indexOf(k) >= 0) return plants[i];
-    }
-    return null;
-  }
-
-  function updatePlants(now) {
-    for (var i = 0; i < plants.length; i++) {
-      var p = plants[i];
-      var stage = Math.min(3, Math.floor((now - p.start) / (GROW_MS / 4)));
-      if (stage <= p.stage) continue;
-      var becameFull = stage >= 3;
-      p.stage = stage;
-      if (becameFull) {
-        state.bloomCount++;
-        p.star = (state.bloomCount % 3 === 0);
-      }
-      buildFlower(p);
-      if (becameFull) {
-        state.score += 25;
-        updateHUD();
-        toast(p.star ? 'A Starbloom opened - click it to collect!' : 'A flower bloomed (+25)');
-      }
-    }
-  }
-
-  // ------------------------------------------------------------------
-  // Interaction
-  // ------------------------------------------------------------------
-  var raycaster = new THREE.Raycaster();
-  var screenCenter = new THREE.Vector2(0, 0);
-
-  function pick() {
-    if (!blockMesh) return null;
-    raycaster.setFromCamera(screenCenter, camera);
-    raycaster.far = REACH;
-    var hits = raycaster.intersectObject(blockMesh, false);
-    if (!hits.length) return null;
-    var hit = hits[0];
-    var n = hit.face.normal;
-    var cell = {
-      x: Math.floor(hit.point.x - n.x * 0.5),
-      y: Math.floor(hit.point.y - n.y * 0.5),
-      z: Math.floor(hit.point.z - n.z * 0.5)
-    };
-    return {
-      cell: cell,
-      normal: { x: Math.round(n.x), y: Math.round(n.y), z: Math.round(n.z) }
-    };
-  }
-
-  function breakTarget() {
-    var hit = pick();
-    if (!hit) return;
-    var b = getBlock(hit.cell.x, hit.cell.y, hit.cell.z);
-    if (!b) return;
-
-    if (b.t === STAR) {
-      collectStarbloom(hit.cell);
+  updateHighlight() {
+    var hit = this.pick();
+    if (!hit) {
+      this.highlight.visible = false;
       return;
     }
-    if (b.t === STEM || b.t === PETAL) {
-      var plant = findPlantByKey(key(hit.cell.x, hit.cell.y, hit.cell.z));
-      if (plant) { removePlant(plant); return; }
-    }
-
-    delBlock(hit.cell.x, hit.cell.y, hit.cell.z);
-    if (b.t === GRASS && rand() < 0.5) {
-      state.seeds++;
-      toast('A seed fell out of the grass');
-    }
-    state.inventory[b.t] = (state.inventory[b.t] || 0) + 1;
-    state.selected = b.t;
-    state.score += 1;
-    rebuild();
-    updateHUD();
+    this.highlight.visible = true;
+    this.highlight.position.set(hit.x + 0.5, hit.y + 0.5, hit.z + 0.5);
   }
 
-  function placeTarget() {
-    var hit = pick();
-    if (!hit) { toast('Aim at a block to build'); return; }
-    var cell = {
-      x: hit.cell.x + hit.normal.x,
-      y: hit.cell.y + hit.normal.y,
-      z: hit.cell.z + hit.normal.z
-    };
-    var t = state.selected;
-    var inv = state.inventory[t] || 0;
-    if (inv <= 0) { toast('No ' + NAMES[t] + ' blocks - break some first'); return; }
-    if (getBlock(cell.x, cell.y, cell.z)) return;
-    if (overlapsPlayer(cell)) { toast('Too close to build there'); return; }
-    if (cell.y < -24 || cell.y > 48) return;
-
-    setBlock(cell.x, cell.y, cell.z, t);
-    state.inventory[t] = inv - 1;
-    rebuild();
-    updateHUD();
+  pick() {
+    var origin = this.player.eyePosition();
+    var dir = this.player.lookDirection();
+    return raycastVoxel(this.world, origin, dir, CONFIG.reach);
   }
 
-  function plantSeed() {
-    if (state.seeds <= 0) { toast('No seeds - break grass to find more'); return; }
-    var hit = pick();
-    if (!hit) { toast('Aim at soil to plant'); return; }
-    var b = getBlock(hit.cell.x, hit.cell.y, hit.cell.z);
-    if (!b || (b.t !== GRASS && b.t !== DIRT)) { toast('Seeds only take root in grass or soil'); return; }
+  cellCentre(x, y, z) {
+    return new THREE.Vector3(x + 0.5, y + 0.5, z + 0.5);
+  }
 
-    var ax = hit.cell.x, ay = hit.cell.y + 1, az = hit.cell.z;
-    if (getBlock(ax, ay, az)) { toast('No room to plant here'); return; }
+  tryBreak() {
+    var hit = this.pick();
+    if (!hit) return;
+    var id = this.world.get(hit.x, hit.y, hit.z);
+    var plant = this.world.plantAt(hit.x, hit.y, hit.z);
 
-    plants.push({
-      x: ax, y: ay, z: az,
-      start: performance.now(),
-      stage: -1,
-      star: false,
-      keys: [],
-      light: null
+    if (plant) {
+      var isHead = plant.grown && hit.y === plant.headY;
+      if (isHead && plant.star) {
+        this.collectStarbloom(plant);
+        return;
+      }
+      if (isHead) {
+        this.inventory.seeds += 2;
+        this.score += 10;
+        this.sparks.burst(this.cellCentre(hit.x, hit.y, hit.z), 16, 0xffb3d1, 1.8);
+        this.world.removePlant(plant);
+        this.sound.harvest();
+        this.toast('Flower picked: two seeds back.');
+      } else {
+        this.inventory.seeds += 1;
+        this.sparks.burst(this.cellCentre(hit.x, hit.y, hit.z), 8, 0x9edb74, 1.2);
+        this.world.removePlant(plant);
+        this.sound.harvest();
+        this.toast('Plant pulled: one seed back.');
+      }
+      this.refreshHud();
+      return;
+    }
+
+    if (id === BLOCK.GRASS || id === BLOCK.DIRT || id === BLOCK.STONE) {
+      var above = this.world.plantAt(hit.x, hit.y + 1, hit.z);
+      if (above) this.world.removePlant(above);
+      this.world.set(hit.x, hit.y, hit.z, BLOCK.AIR);
+      if (id === BLOCK.GRASS) this.inventory.grass += 1;
+      if (id === BLOCK.DIRT) this.inventory.dirt += 1;
+      if (id === BLOCK.STONE) this.inventory.stone += 1;
+      if (id === BLOCK.GRASS && Math.random() < 0.5) {
+        this.inventory.seeds += 1;
+        this.toast('A seed was hiding in the grass.');
+      }
+      this.score += 1;
+      this.sparks.burst(this.cellCentre(hit.x, hit.y, hit.z), 10, 0xd8cbb0, 1.4);
+      this.sound.breakBlock();
+      this.refreshHud();
+    }
+  }
+
+  tryPlant() {
+    if (this.state !== 'play') return;
+    var hit = this.pick();
+    if (!hit) return;
+    var id = this.world.get(hit.x, hit.y, hit.z);
+    if (id !== BLOCK.GRASS) {
+      this.toast('Seeds only take on open grass.');
+      return;
+    }
+    if (this.inventory.seeds <= 0) {
+      this.toast('No seeds left \u2014 break grass or pick a flower.');
+      return;
+    }
+    var x = hit.x;
+    var y = hit.y + 1;
+    var z = hit.z;
+    for (var i = 0; i < 3; i++) {
+      if (this.world.get(x, y + i, z) !== BLOCK.AIR) {
+        this.toast('A flower needs three blocks of clear air.');
+        return;
+      }
+    }
+    this.inventory.seeds -= 1;
+    this.world.plantSeed(x, y, z);
+    this.sparks.burst(this.cellCentre(x, y, z), 8, 0x9edb74, 1.0);
+    this.sound.plant();
+    this.toast('Planted \u2014 it opens in about twenty seconds.');
+    this.refreshHud();
+  }
+
+  collectStarbloom(plant) {
+    var centre = this.cellCentre(plant.x, plant.headY, plant.z);
+    this.world.removePlant(plant);
+    this.clearStarGlow(plant);
+    this.blooms += 1;
+    this.score += 100;
+    this.sparks.burst(centre, 44, 0xffd86b, 3.4);
+    this.sound.star();
+    this.refreshHud();
+    if (this.blooms >= CONFIG.bloomGoal) {
+      this.winGame();
+    } else {
+      this.toast('Starbloom caught \u2014 ' + this.blooms + ' of ' + CONFIG.bloomGoal + '.');
+    }
+  }
+
+  onPlantGrown(plant) {
+    var centre = this.cellCentre(plant.x, plant.headY, plant.z);
+    if (plant.star) {
+      this.addStarGlow(plant);
+      this.sparks.burst(centre, 18, 0xffe6a0, 1.6);
+      this.sound.flower();
+    } else {
+      this.score += 25;
+      this.sparks.burst(centre, 10, 0xff9ec4, 1.1);
+      this.sound.flower();
+    }
+    this.refreshHud();
+  }
+
+  addStarGlow(plant) {
+    var sprite = new THREE.Sprite(this.starGlowMaterial.clone());
+    sprite.position.set(plant.x + 0.5, plant.headY + 0.5, plant.z + 0.5);
+    sprite.scale.set(2.2, 2.2, 1);
+    this.scene.add(sprite);
+    this.starGlows.set(plant, sprite);
+  }
+
+  updateStarGlows(dt) {
+    var pulse = 1 + Math.sin(this.time * 2.4) * 0.12;
+    var fade = 0.8 + Math.sin(this.time * 3.1) * 0.14;
+    this.starGlows.forEach(function (sprite) {
+      sprite.scale.set(2.2 * pulse, 2.2 * pulse, 1);
+      sprite.material.opacity = fade;
     });
-    state.seeds--;
-    updateHUD();
-    toast('Seed planted - it grows in ' + Math.round(GROW_MS / 1000) + 's');
   }
 
-  function collectStarbloom(cell) {
-    var plant = findPlantByKey(key(cell.x, cell.y, cell.z));
-    if (plant) removePlant(plant);
-    else { delBlock(cell.x, cell.y, cell.z); rebuild(); }
-
-    state.blooms++;
-    state.score += 100;
-    updateHUD();
-    toast('Starbloom ' + state.blooms + '/' + WIN_BLOOMS);
-
-    if (state.blooms >= WIN_BLOOMS) endGame(true);
+  clearStarGlow(plant) {
+    var sprite = this.starGlows.get(plant);
+    if (!sprite) return;
+    this.scene.remove(sprite);
+    sprite.material.dispose();
+    this.starGlows.delete(plant);
   }
 
-  // ------------------------------------------------------------------
-  // Player update
-  // ------------------------------------------------------------------
-  function updatePlayer(dt) {
-    var f = 0, r = 0;
-    if (keys['KeyW'] || keys['ArrowUp']) f += 1;
-    if (keys['KeyS'] || keys['ArrowDown']) f -= 1;
-    if (keys['KeyD'] || keys['ArrowRight']) r += 1;
-    if (keys['KeyA'] || keys['ArrowLeft']) r -= 1;
+  clearStarGlows() {
+    var self = this;
+    this.starGlows.forEach(function (sprite) {
+      self.scene.remove(sprite);
+      sprite.material.dispose();
+    });
+    this.starGlows.clear();
+  }
 
-    var len = Math.sqrt(f * f + r * r);
-    if (len > 1) { f /= len; r /= len; }
+  winGame() {
+    this.state = 'win';
+    this.mouse.left = false;
+    if (document.exitPointerLock) document.exitPointerLock();
+    this.fillStats();
+    if (this.ui.win) this.ui.win.classList.remove('hidden');
+    if (this.ui.hud) this.ui.hud.classList.remove('on');
+    this.sound.win();
+  }
 
-    var sin = Math.sin(player.yaw), cos = Math.cos(player.yaw);
-    player.vel.x = (-sin * f + cos * r) * SPEED;
-    player.vel.z = (-cos * f - sin * r) * SPEED;
+  loseGame(reason) {
+    this.state = 'lose';
+    this.mouse.left = false;
+    if (document.exitPointerLock) document.exitPointerLock();
+    if (this.ui.loseKicker && reason) this.ui.loseKicker.textContent = reason;
+    this.fillStats();
+    if (this.ui.lose) this.ui.lose.classList.remove('hidden');
+    if (this.ui.hud) this.ui.hud.classList.remove('on');
+    this.sound.lose();
+  }
 
-    if (keys['Space'] && player.onGround) {
-      player.vel.y = JUMP_V;
-      player.onGround = false;
+  fillStats() {
+    var minutes = Math.floor(this.elapsed / 60);
+    var seconds = Math.floor(this.elapsed % 60);
+    var clock = minutes + ':' + (seconds < 10 ? '0' : '') + seconds;
+    if (this.ui.winScore) this.ui.winScore.textContent = String(this.score);
+    if (this.ui.winTime) this.ui.winTime.textContent = clock;
+    if (this.ui.winFlowers) this.ui.winFlowers.textContent = String(this.world.grownFlowers);
+    if (this.ui.loseScore) this.ui.loseScore.textContent = String(this.score);
+    if (this.ui.loseBlooms) this.ui.loseBlooms.textContent = String(this.blooms);
+    if (this.ui.loseTime) this.ui.loseTime.textContent = clock;
+  }
+
+  restart() {
+    this.clearStarGlows();
+    this.newWorld(this.seed);
+    this.inventory = { grass: 0, dirt: 0, stone: 0, seeds: CONFIG.startSeeds };
+    this.selected = 'grass';
+    this.score = 0;
+    this.blooms = 0;
+    this.lives = CONFIG.maxLives;
+    this.elapsed = 0;
+    this.state = 'play';
+    this.mouse.left = false;
+    if (this.ui.title) this.ui.title.classList.add('hidden');
+    if (this.ui.win) this.ui.win.classList.add('hidden');
+    if (this.ui.lose) this.ui.lose.classList.add('hidden');
+    if (this.ui.hud) this.ui.hud.classList.add('on');
+    this.refreshHud();
+    this.toast('A fresh island. Plant a seed with E.');
+    if (this.canvas.requestPointerLock) this.canvas.requestPointerLock();
+  }
+
+  tryPlace() {
+    var hit = this.pick();
+    if (!hit) return;
+    var x = hit.x + hit.nx;
+    var y = hit.y + hit.ny;
+    var z = hit.z + hit.nz;
+    if (!this.world.inside(x, y, z)) return;
+    if (this.world.get(x, y, z) !== BLOCK.AIR) return;
+    var count = this.inventory[this.selected];
+    if (count <= 0) {
+      this.toast('No ' + this.selected + ' blocks to place.');
+      return;
     }
-    player.vel.y -= GRAVITY * dt;
-    if (player.vel.y < -45) player.vel.y = -45;
-
-    moveAndCollide(player.vel.x * dt, player.vel.y * dt, player.vel.z * dt);
-
-    if (player.pos.y < KILL_Y) loseLife();
+    var id = this.selected === 'grass' ? BLOCK.GRASS : this.selected === 'dirt' ? BLOCK.DIRT : BLOCK.STONE;
+    this.world.set(x, y, z, id);
+    this.inventory[this.selected] -= 1;
+    this.sound.place();
+    this.refreshHud();
   }
 
-  function loseLife() {
-    state.lives--;
-    updateHUD();
-    if (state.lives <= 0) { endGame(false); return; }
-    respawn();
-    toast('You fell off the island! ' + state.lives + ' ' + (state.lives === 1 ? 'life' : 'lives') + ' left');
+  selectBlock(kind) {
+    this.selected = kind;
+    this.refreshHud();
   }
 
-  function respawn() {
-    player.pos.copy(spawnPoint);
-    player.vel.set(0, 0, 0);
-    player.yaw = 0;
-    player.pitch = 0;
-    player.onGround = false;
+  toast(message) {
+    if (!this.ui.toast) return;
+    this.ui.toast.textContent = message;
+    this.ui.toast.classList.add('on');
+    var self = this;
+    clearTimeout(this.toastTimer);
+    this.toastTimer = setTimeout(function () {
+      self.ui.toast.classList.remove('on');
+    }, 2400);
   }
 
-  function syncCamera() {
-    camera.position.set(player.pos.x, player.pos.y + EYE, player.pos.z);
-    camera.rotation.y = player.yaw;
-    camera.rotation.x = player.pitch;
-    camera.rotation.z = 0;
-  }
-
-  function titleCamera(t) {
-    var a = t * 0.00012;
-    var cx = GX / 2, cz = GZ / 2;
-    camera.position.set(cx + Math.cos(a) * 25, 15.5 + Math.sin(a * 1.7) * 1.6, cz + Math.sin(a) * 25);
-    camera.lookAt(cx, 5.5, cz);
-  }
-
-  // ------------------------------------------------------------------
-  // Game flow
-  // ------------------------------------------------------------------
-  function resetWorld() {
-    for (var i = 0; i < plants.length; i++) {
-      if (plants[i].light) scene.remove(plants[i].light);
+  refreshHud() {
+    var ui = this.ui;
+    if (ui.seeds) ui.seeds.textContent = String(this.inventory.seeds);
+    if (ui.blooms) ui.blooms.textContent = String(this.blooms);
+    if (ui.score) ui.score.textContent = String(this.score);
+    if (ui.lives) {
+      var text = '';
+      for (var i = 0; i < CONFIG.maxLives; i++) text += i < this.lives ? '\u25CF ' : '\u25CB ';
+      ui.lives.textContent = text.trim();
     }
-    plants.length = 0;
-
-    generateIsland();
-    rebuild();
-
-    player.pos.copy(spawnPoint);
-    player.vel.set(0, 0, 0);
-    player.yaw = 0;
-    player.pitch = 0;
-    player.onGround = false;
-
-    state.lives = START_LIVES;
-    state.score = 0;
-    state.seeds = START_SEEDS;
-    state.blooms = 0;
-    state.bloomCount = 0;
-    state.inventory = {};
-    state.selected = DIRT;
-    state.paused = false;
+    if (ui.goal) {
+      ui.goal.textContent = this.goalText();
+      ui.goal.classList.toggle('warn', this.lives <= 1 || this.inventory.seeds === 0);
+    }
+    if (ui.slotGrass) ui.slotGrass.classList.toggle('on', this.selected === 'grass');
+    if (ui.slotDirt) ui.slotDirt.classList.toggle('on', this.selected === 'dirt');
+    if (ui.slotStone) ui.slotStone.classList.toggle('on', this.selected === 'stone');
   }
 
-  function startGame(wantLock) {
-    resetWorld();
-    titleEl.classList.add('hidden');
-    endEl.classList.add('hidden');
-    hudEl.classList.add('visible');
-    cross.style.opacity = '1';
-    state.playing = true;
-    state.paused = false;
-    updateHUD();
-    if (wantLock && canvas.requestPointerLock) canvas.requestPointerLock();
+  goalText() {
+    var remaining = CONFIG.bloomGoal - this.blooms;
+    if (remaining <= 0) return 'island in bloom';
+    var growing = this.world.plants.length;
+    if (growing === 0 && this.inventory.seeds === 0) return 'break grass and flowers to find seeds';
+    if (growing === 0) return 'press E on grass to plant a seed';
+    if (remaining === 1) return 'one more starbloom \u2014 every third flower is gold';
+    return remaining + ' starblooms to go \u2014 every third flower is gold';
   }
 
-  function endGame(won) {
-    state.playing = false;
-    state.paused = false;
-    if (document.pointerLockElement === canvas && document.exitPointerLock) document.exitPointerLock();
-    cross.style.opacity = '0';
-    hudEl.classList.remove('visible');
+  // ---- staged scenes for the three screenshots -------------------------
 
-    endTitle.textContent = won ? 'Island in Bloom' : 'Out of Lives';
-    endStats.innerHTML = '';
-    var lines = [
-      (won ? 'All ' : '') + state.blooms + ' / ' + WIN_BLOOMS + ' Starblooms',
-      'Score ' + state.score
+  stageShot(shot) {
+    var self = this;
+    this.isShot = true;
+    this.newWorld(shot.seed || 1);
+
+    var spots = this.gardenSpots();
+    for (var i = 0; i < spots.length; i++) {
+      var plant = this.world.plantSeed(spots[i].x, spots[i].y, spots[i].z);
+      for (var s = 0; s < 3; s++) this.world.growPlant(plant, self.grownHandler);
+    }
+    this.dressTerrace();
+
+    this.inventory.seeds = 5;
+    this.inventory.grass = 4;
+    this.inventory.dirt = 2;
+    this.inventory.stone = 7;
+    this.score = 275;
+    this.blooms = 2;
+    this.lives = 2;
+    this.elapsed = 137;
+
+    if (shot.kind === 'start') {
+      this.state = 'title';
+      this.score = 150;
+      this.blooms = 1;
+      this.lives = 3;
+      this.elapsed = 84;
+      if (this.ui.hud) this.ui.hud.classList.remove('on');
+      this.player.respawn();
+    } else if (shot.kind === 'play') {
+      this.state = 'play';
+      if (this.ui.title) this.ui.title.classList.add('hidden');
+      if (this.ui.win) this.ui.win.classList.add('hidden');
+      if (this.ui.lose) this.ui.lose.classList.add('hidden');
+      if (this.ui.hud) this.ui.hud.classList.add('on');
+      this.poseCamera(7.5, 6.5, -0.16);
+      this.toast('Every third flower opens gold \u2014 click it to catch the light.');
+    } else if (shot.kind === 'end') {
+      this.state = 'win';
+      this.blooms = CONFIG.bloomGoal;
+      this.score = 1330;
+      this.elapsed = 317;
+      this.lives = 3;
+      if (this.ui.title) this.ui.title.classList.add('hidden');
+      if (this.ui.hud) this.ui.hud.classList.remove('on');
+      this.fillStats();
+      if (this.ui.win) this.ui.win.classList.remove('hidden');
+      this.poseCamera(8, 7.5, -0.2);
+    }
+    this.refreshHud();
+  }
+
+  poseCamera(offsetX, offsetZ, pitch) {
+    var world = this.world;
+    var x = Math.floor(world.centre.x + offsetX);
+    var z = Math.floor(world.centre.z + offsetZ);
+    var top = world.columnTop(x, z);
+    // Walk back towards the middle until we are standing on grass.
+    if (top < 4) {
+      for (var f = 0.92; f > 0.05; f -= 0.08) {
+        x = Math.floor(world.centre.x + offsetX * f);
+        z = Math.floor(world.centre.z + offsetZ * f);
+        top = world.columnTop(x, z);
+        if (top >= 4 && world.get(x, top, z) === BLOCK.GRASS) break;
+      }
+    }
+    this.player.pos.set(x + 0.5, top > 0 ? top + 1.02 : 18, z + 0.5);
+    this.player.vel.set(0, 0, 0);
+    var dx = world.centre.x + 0.5 - this.player.pos.x;
+    var dz = world.centre.z + 0.5 - this.player.pos.z;
+    this.player.yaw = Math.atan2(-dx, -dz);
+    this.player.pitch = pitch;
+  }
+
+  gardenSpots() {
+    var world = this.world;
+    var cx = world.centre.x;
+    var cz = world.centre.z;
+    var offsets = [
+      [-4, -1], [-2, -3], [1, -4], [4, -2],
+      [-1, 1], [2, 2], [-3, 3], [5, 2]
     ];
-    endStats.textContent = lines.join('  ·  ');
-    endEl.classList.remove('hidden');
+    var spots = [];
+    for (var i = 0; i < offsets.length; i++) {
+      var x = cx + offsets[i][0];
+      var z = cz + offsets[i][1];
+      var top = world.columnTop(x, z);
+      if (top < 1) continue;
+      if (world.get(x, top, z) !== BLOCK.GRASS) continue;
+      var y = top + 1;
+      var clear = true;
+      for (var h = 0; h < 3; h++) {
+        if (world.get(x, y + h, z) !== BLOCK.AIR) clear = false;
+      }
+      if (clear) spots.push({ x: x, y: y, z: z });
+    }
+    return spots;
   }
 
-  // ------------------------------------------------------------------
-  // Input
-  // ------------------------------------------------------------------
-  document.addEventListener('keydown', function (e) {
-    keys[e.code] = true;
-    if (!state.playing || state.paused) return;
-
-    if (e.code === 'KeyE') plantSeed();
-    if (e.code === 'Digit1') { state.selected = GRASS; updateHUD(); }
-    if (e.code === 'Digit2') { state.selected = DIRT; updateHUD(); }
-    if (e.code === 'Digit3') { state.selected = STONE; updateHUD(); }
-
-    if (e.code === 'Space' || e.code.indexOf('Arrow') === 0) e.preventDefault();
-  });
-
-  document.addEventListener('keyup', function (e) { keys[e.code] = false; });
-  window.addEventListener('blur', function () { keys = Object.create(null); });
-
-  document.addEventListener('mousemove', function (e) {
-    if (document.pointerLockElement !== canvas) return;
-    if (!state.playing || state.paused) return;
-    player.yaw -= e.movementX * 0.0022;
-    player.pitch -= e.movementY * 0.0022;
-    var lim = Math.PI / 2 - 0.02;
-    player.pitch = Math.max(-lim, Math.min(lim, player.pitch));
-  });
-
-  document.addEventListener('mousedown', function (e) {
-    if (!state.playing || state.paused) return;
-    if (document.pointerLockElement !== canvas && !shotMode) return;
-    if (e.button === 0) breakTarget();
-    else if (e.button === 2) placeTarget();
-  });
-
-  document.addEventListener('contextmenu', function (e) { e.preventDefault(); });
-
-  document.addEventListener('pointerlockchange', function () {
-    if (shotMode) return;
-    var locked = document.pointerLockElement === canvas;
-    if (state.playing && !locked) {
-      state.paused = true;
-      toast('Click to resume');
-    } else if (locked) {
-      state.paused = false;
+  dressTerrace() {
+    var world = this.world;
+    var cx = world.centre.x;
+    var cz = world.centre.z;
+    var build = [
+      [6, 0, BLOCK.STONE], [7, 0, BLOCK.STONE], [6, 1, BLOCK.STONE],
+      [-6, -3, BLOCK.DIRT], [-5, -3, BLOCK.DIRT]
+    ];
+    for (var i = 0; i < build.length; i++) {
+      var x = cx + build[i][0];
+      var z = cz + build[i][1];
+      var top = world.columnTop(x, z);
+      if (top < 1) continue;
+      world.set(x, top + 1, z, build[i][2]);
     }
-  });
+  }
 
-  canvas.addEventListener('click', function () {
-    if (!state.playing || shotMode) return;
-    if (document.pointerLockElement !== canvas && canvas.requestPointerLock) canvas.requestPointerLock();
-  });
-
-  titleEl.addEventListener('click', function () {
-    if (!state.playing) startGame(true);
-  });
-  startBtn.addEventListener('click', function (e) {
-    e.stopPropagation();
-    if (!state.playing) startGame(true);
-  });
-  restartBtn.addEventListener('click', function (e) {
-    e.stopPropagation();
-    startGame(true);
-  });
-
-  window.addEventListener('resize', function () {
-    camera.aspect = window.innerWidth / window.innerHeight;
-    camera.updateProjectionMatrix();
-    renderer.setSize(window.innerWidth, window.innerHeight);
-  });
-
-  // ------------------------------------------------------------------
-  // Screenshot staging (?shot=start|play|end&seed=N)
-  // ------------------------------------------------------------------
-  function stageShot() {
-    if (!shotMode) return;
-
-    if (shotMode === 'play' || shotMode === 'end') {
-      startGame(false);
-      state.paused = false;
+  render() {
+    this.camera.position.copy(this.player.eyePosition());
+    this.camera.rotation.set(this.player.pitch, this.player.yaw, 0);
+    this.renderer.render(this.scene, this.camera);
+    if (!this.firstFrame) {
+      this.firstFrame = true;
+      window.dispatchEvent(new Event('voxelbloom:firstframe'));
     }
+  }
 
-    if (shotMode === 'play') {
-      var now = performance.now();
+  bindEvents() {
+    var self = this;
 
-      // stand on the highest clear column of the back of the island, so the bed below is in view
-      var stand = null;
-      for (var sx = 9; sx <= 15; sx++) {
-        for (var sz = 15; sz <= 19; sz++) {
-          var gy = topYAt(sx, sz);
-          if (gy === null || getBlock(sx, gy + 1, sz) || getBlock(sx, gy + 2, sz)) continue;
-          if (!stand || gy > stand.gy) stand = { x: sx, z: sz, gy: gy };
+    window.addEventListener('resize', function () {
+      var w = window.innerWidth;
+      var h = window.innerHeight;
+      self.renderer.setSize(w, h, false);
+      self.camera.aspect = w / h;
+      self.camera.updateProjectionMatrix();
+    });
+
+    this.canvas.addEventListener('click', function () {
+      if (self.state === 'play' && !self.mouse.locked) self.canvas.requestPointerLock();
+    });
+
+    document.addEventListener('pointerlockchange', function () {
+      self.mouse.locked = document.pointerLockElement === self.canvas;
+    });
+
+    document.addEventListener('mousemove', function (event) {
+      if (!self.mouse.locked) return;
+      self.player.yaw -= event.movementX * 0.0022;
+      self.player.pitch = clamp(self.player.pitch - event.movementY * 0.0022, -1.45, 1.45);
+    });
+
+    document.addEventListener('mousedown', function (event) {
+      if (self.state !== 'play') return;
+      if (event.button === 0) {
+        self.mouse.left = true;
+        if (self.breakCooldown <= 0) {
+          self.tryBreak();
+          self.breakCooldown = 0.2;
         }
       }
-      if (!stand) { stand = { x: 12, z: 17, gy: topYAt(12, 17) || 6 }; }
-
-      // a bed of flowers at three growth stages, a few paces down the slope
-      var bed = [
-        [stand.x - 3, stand.z - 9, 1.0],
-        [stand.x, stand.z - 9, 1.0],
-        [stand.x + 3, stand.z - 9, 1.0],
-        [stand.x - 4, stand.z - 7, 0.55],
-        [stand.x + 1, stand.z - 6, 0.28]
-      ];
-      for (var i = 0; i < bed.length; i++) {
-        var by = topYAt(bed[i][0], bed[i][1]);
-        if (by === null) continue;
-        plants.push({
-          x: bed[i][0], y: by + 1, z: bed[i][1],
-          start: now - GROW_MS * bed[i][2],
-          stage: -1,
-          star: false,
-          keys: [],
-          light: null
-        });
+      if (event.button === 2) {
+        self.mouse.right = true;
+        self.tryPlace();
       }
-      updatePlants(now);
+    });
 
-      player.pos.set(stand.x + 0.5, stand.gy + 1.02, stand.z + 0.5);
-      player.yaw = 0;
-      player.pitch = -0.1;
-      state.seeds = 5;
-      state.blooms = 2;
-      state.score = 245;
-      updateHUD();
-    }
+    document.addEventListener('mouseup', function (event) {
+      if (event.button === 0) self.mouse.left = false;
+      if (event.button === 2) self.mouse.right = false;
+    });
 
-    if (shotMode === 'end') {
-      state.blooms = WIN_BLOOMS;
-      state.score = 640;
-      updateHUD();
-      endGame(true);
-    }
+    this.canvas.addEventListener('contextmenu', function (event) {
+      event.preventDefault();
+    });
+
+    document.addEventListener('pointerdown', function () { self.sound.unlock(); }, { once: true });
+    document.addEventListener('keydown', function () { self.sound.unlock(); }, { once: true });
+
+    document.addEventListener('keydown', function (event) {
+      self.handleKey(event, true);
+    });
+    document.addEventListener('keyup', function (event) {
+      self.handleKey(event, false);
+    });
   }
 
-  // ------------------------------------------------------------------
-  // Main loop
-  // ------------------------------------------------------------------
-  var last = performance.now();
-  var frames = 0;
-
-  function frame(t) {
-    requestAnimationFrame(frame);
-    var dt = Math.min(0.05, (t - last) / 1000);
-    last = t;
-
-    if (state.playing && !state.paused) {
-      updatePlayer(dt);
-      updatePlants(performance.now());
-      syncCamera();
-    } else if (!state.playing) {
-      titleCamera(t);
+  handleKey(event, down) {
+    switch (event.code) {
+      case 'KeyW': this.input.forward = down; break;
+      case 'KeyS': this.input.back = down; break;
+      case 'KeyA': this.input.left = down; break;
+      case 'KeyD': this.input.right = down; break;
+      case 'Space': this.input.jump = down; event.preventDefault(); break;
+      case 'ShiftLeft':
+      case 'ShiftRight': this.input.run = down; break;
+      case 'Digit1': if (down) this.selectBlock('grass'); break;
+      case 'Digit2': if (down) this.selectBlock('dirt'); break;
+      case 'Digit3': if (down) this.selectBlock('stone'); break;
+      case 'KeyE': if (down) this.tryPlant(); break;
+      case 'KeyR': if (down) this.restart(); break;
+      default: break;
     }
+  }
+}
 
-    for (var i = 0; i < clouds.length; i++) {
-      var c = clouds[i];
-      c.position.x += c.userData.speed * dt;
-      if (c.position.x > GX + 45) c.position.x = -30;
-    }
+// ---------------------------------------------------------------------------
+// Boot
+// ---------------------------------------------------------------------------
 
-    renderer.render(scene, camera);
+window.addEventListener('load', function () {
+  var canvas = document.getElementById('scene');
+  var game = new VoxelBloom(canvas);
+  window.__game = game;
 
-    frames++;
-    if (shotMode && frames === 3) window.__shotReady = true;
+  var title = document.getElementById('title');
+  var play = document.getElementById('play');
+  if (play) {
+    play.addEventListener('click', function () {
+      game.startGame();
+    });
+  }
+  if (title) {
+    title.addEventListener('click', function (event) {
+      if (event.target === title) game.startGame();
+    });
   }
 
-  // boot
-  generateIsland();
-  rebuild();
-  stageShot();
-  syncCamera();
-  updateHUD();
-  requestAnimationFrame(frame);
-})();
+  var winAgain = document.getElementById('win-again');
+  if (winAgain) winAgain.addEventListener('click', function () { game.restart(); });
+  var loseAgain = document.getElementById('lose-again');
+  if (loseAgain) loseAgain.addEventListener('click', function () { game.restart(); });
+
+  if (window.__shot) game.stageShot(window.__shot);
+});

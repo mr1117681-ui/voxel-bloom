@@ -1,31 +1,47 @@
-<img src="https://make.fun/badge/make-minecraft-01.svg" alt="Make Minecraft">
-<img src="https://make.fun/badge/make-minecraft-01/mr1117681-ui/voxel-bloom/rank.svg" alt="Voxel Bloom rank">
-<img src="https://make.fun/badge/make-minecraft-01/mr1117681-ui/voxel-bloom/reward.svg" alt="Voxel Bloom reward">
-
-[make.fun/c/make-minecraft-01](https://make.fun/c/make-minecraft-01)
-
 # Voxel Bloom
 
-A floating island you can farm. **Voxel Bloom** is a 3D voxel sandbox played in first person on a small island in the sky: break blocks with the left mouse button and place them back with the right, then press **E** on grass or soil to sow a seed. A seed grows over about twenty seconds into a block-built flower, and every third flower matures into a glowing gold **Starbloom** — gather six of them to win. The island's edge is open air: step off and you lose one of your three lives.
+[![Make Minecraft — entry](https://make.fun/badge/make-minecraft-01.svg)](https://make.fun/c/make-minecraft-01)
+[![Rank](https://make.fun/badge/make-minecraft-01/mr1117681-ui/voxel-bloom/rank.svg)](https://make.fun/c/make-minecraft-01)
+[![Reward](https://make.fun/badge/make-minecraft-01/mr1117681-ui/voxel-bloom/reward.svg)](https://make.fun/c/make-minecraft-01)
+
+Entry for the [Make Minecraft (with a twist!)](https://make.fun/c/make-minecraft-01) bounty on make.fun.
+
+**Voxel Bloom** is a 3D voxel sandbox on a small floating island at dusk. Dig, build and
+plant: a seed dropped on grass grows through four stages into a block-built flower, and
+every third flower to open is a glowing gold **Starbloom**. Catch six Starblooms to bring
+the island into bloom — before the three falls off the edge run out.
+
+Three.js r149, one HTML file and one game script, no modules, no network, no image assets
+(the textures are painted procedurally and the sounds are synthesised with WebAudio).
 
 ## Controls
 
 | Input | Action |
 | --- | --- |
-| `W` `A` `S` `D` | Move |
-| Mouse | Look |
+| `W` `A` `S` `D` | Walk |
+| Mouse (click to lock) | Look around |
 | `Space` | Jump |
-| Left click | Break a block (or collect a Starbloom) |
-| Right click | Place the selected block |
-| `E` | Plant a seed on grass or soil |
-| `1` `2` `3` | Pick grass, dirt or stone to place |
+| `LMB` | Break block / pick a flower (collect a Starbloom) |
+| `RMB` | Place the selected block |
+| `E` | Plant a seed on grass |
+| `1` `2` `3` | Select grass / dirt / stone |
+| `Shift` | Run |
+| `R` | Restart |
 
-## Play locally
+## Run it
 
 ```sh
 node serve.ts
 ```
 
-Then open <http://localhost:8080> in a desktop browser. No build step and no network access is needed: the game is static files under `game/`, and three.js is vendored at `game/vendor/three.min.js`.
+Then open <http://127.0.0.1:8080/> in a browser. Pass `?seed=N` to change the island.
 
-A seed in the URL describes the island, `?seed=N` (default `1`); `?shot=start|play|end` stages a scene for screenshots.
+## Build the submission
+
+```sh
+mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
+```
+
+This copies `game/` and `screenshots/` into `out/` and writes `out/dossier.json`.
+
+Screenshots live in `screenshots/` (`1-start.jpg`, `2-play.jpg`, `3-end.jpg`).
