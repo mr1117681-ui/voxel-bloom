@@ -1,16 +1,13 @@
-// Voxel Bloom — a make-minecraft-01 entry (Node 22, standard library only).
-//
-// The game is this directory's game/ folder: plain static files a desktop browser loads
-// offline (game/index.html, its style, the vendored three.js r149 build under game/vendor/
-// and the game in game/game.js). main.ts hands the entry in: it copies game/ and
-// screenshots/ from beside this file to /output and writes /output/dossier.json, the
-// summary the judge reads, with the vendored make.fun library.
-//
-// Voxel Bloom itself: a floating voxel island at dusk. Break the ground, build with it,
-// and plant seeds on the grass with E. A seed grows through four stages over twenty
-// seconds into a block-built flower, and every third flower to open is a glowing gold
-// Starbloom: left-click it to catch it. Six Starblooms win the island; falling off the
-// edge costs one of three lives, and the third fall ends the run.
+// A working make-minecraft-01 entry (Node 22, standard library only): the game is this directory's
+// game/ folder, plain static files a desktop browser loads offline (game/index.html and its ES
+// modules, no library and no network request), and the program hands it in. It copies game/ and
+// screenshots/ from beside this file to /output and writes /output/dossier.json, the summary the
+// judge reads, with the vendored make.fun library. A starting point, not a winner: Pocket Quarry, a
+// plain 2D canvas block sandbox: dig down through the ground, place blocks and bring up six gems, with
+// one plain twist (sand falls when nothing holds it up), a title screen, a gem count and a clock, lava
+// to lose in and a restart, flat colours and no sound. Build your own voxel sandbox with a twist (2D or
+// 3D, any library you vendor under game/, or none), put your 3 or 4 PNG or JPEG screenshots
+// in screenshots/ (the first by name is the cover) and run it.
 //
 // Serve it locally with `node serve.ts`, then open http://localhost:8080.
 // Outside the grader's container, MAKEFUN_OUTPUT_DIR stands in for /output:

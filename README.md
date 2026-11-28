@@ -1,47 +1,48 @@
 # Voxel Bloom
 
-[![Make Minecraft — entry](https://make.fun/badge/make-minecraft-01.svg)](https://make.fun/c/make-minecraft-01)
+[![Make Minecraft entry](https://make.fun/badge/make-minecraft-01.svg)](https://make.fun/c/make-minecraft-01)
 [![Rank](https://make.fun/badge/make-minecraft-01/mr1117681-ui/voxel-bloom/rank.svg)](https://make.fun/c/make-minecraft-01)
 [![Reward](https://make.fun/badge/make-minecraft-01/mr1117681-ui/voxel-bloom/reward.svg)](https://make.fun/c/make-minecraft-01)
 
-Entry for the [Make Minecraft (with a twist!)](https://make.fun/c/make-minecraft-01) bounty on make.fun.
+A 3D voxel sandbox on a small floating island at dusk. Break and place blocks, plant
+seeds on the grass and watch them grow through four block-built stages into flowers.
+Every third flower opens as a glowing gold **Starbloom**; grow and collect six of them
+and the island blooms. Fall off the edge three times and the dark takes the island.
 
-**Voxel Bloom** is a 3D voxel sandbox on a small floating island at dusk. Dig, build and
-plant: a seed dropped on grass grows through four stages into a block-built flower, and
-every third flower to open is a glowing gold **Starbloom**. Catch six Starblooms to bring
-the island into bloom — before the three falls off the edge run out.
+Three.js r149 is vendored under `game/vendor/`, so the game is plain static files with
+no build step and no network requests.
 
-Three.js r149, one HTML file and one game script, no modules, no network, no image assets
-(the textures are painted procedurally and the sounds are synthesised with WebAudio).
+## How to play
 
-## Controls
+- **WASD** move, **mouse** look (click the canvas to lock the pointer)
+- **Space** jump
+- **Left click** break a block, **right click** place the selected block
+- **1 / 2 / 3** pick grass / dirt / stone
+- **E** plant a seed on a grass block
 
-| Input | Action |
-| --- | --- |
-| `W` `A` `S` `D` | Walk |
-| Mouse (click to lock) | Look around |
-| `Space` | Jump |
-| `LMB` | Break block / pick a flower (collect a Starbloom) |
-| `RMB` | Place the selected block |
-| `E` | Plant a seed on grass |
-| `1` `2` `3` | Select grass / dirt / stone |
-| `Shift` | Run |
-| `R` | Restart |
+A seed grows through four stages in about twenty seconds. Every third fully grown
+flower is a **Starbloom** (glowing gold, with a warm light pool) — left-click one to
+collect it. You start with 8 seeds, and breaking grass sometimes drops another.
 
-## Run it
+**Goal:** collect 6 Starblooms. Falling off the island edge costs one of your 3 lives
+and respawns you at the centre; at 0 lives the island is lost. Score is +1 per block
+broken, +25 per flower grown and +100 per Starbloom collected. `?seed=N` builds the
+same island from any seed (`?seed=7` is the one in `screenshots/`).
+
+## How to run it
 
 ```sh
 node serve.ts
 ```
 
-Then open <http://127.0.0.1:8080/> in a browser. Pass `?seed=N` to change the island.
+Then open <http://localhost:8080>.
 
-## Build the submission
+## Screenshots
 
-```sh
-mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
-```
+`shots.json` lists the staged scenes; each is `game/index.html?shot=start|play|end&seed=N`.
 
-This copies `game/` and `screenshots/` into `out/` and writes `out/dossier.json`.
-
-Screenshots live in `screenshots/` (`1-start.jpg`, `2-play.jpg`, `3-end.jpg`).
+| File | Scene |
+| --- | --- |
+| `screenshots/1-start.jpg` | Title screen over the floating island |
+| `screenshots/2-play.jpg` | A planted bed fully grown, with gold Starblooms |
+| `screenshots/3-end.jpg` | Win screen on the bloomed island |
