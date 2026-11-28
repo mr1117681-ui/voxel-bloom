@@ -1,118 +1,269 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <title>Voxel Bloom</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%230b1020'/%3E%3Crect x='3' y='3' width='10' height='10' fill='%2358d98a'/%3E%3C/svg%3E">
+<link rel="icon" href="data:," />
 <style>
+  :root {
+    --paper: #f6f1e4; --petal: #ff9ec4; --leaf: #56c596; --sky: #bfe6ff; --sun: #ffd166;
+    --panel: rgba(20, 26, 38, 0.55); --panel-line: rgba(255, 255, 255, 0.18);
+  }
   * { box-sizing: border-box; }
   html, body {
-    margin: 0; height: 100%; overflow: hidden;
-    background: #0b1020; color: #eaf2ff;
-    font-family: "Trebuchet MS", "Segoe UI", sans-serif;
+    margin: 0; width: 100%; height: 100%; overflow: hidden; background: #0b1020; color: var(--paper);
+    font-family: "Trebuchet MS", "Segoe UI", system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased; user-select: none;
   }
-  #game { display: block; width: 100%; height: 100%; cursor: crosshair; }
+  #scene { display: block; width: 100%; height: 100%; touch-action: none; cursor: crosshair; }
 
-  /* ---------- HUD ---------- */
-  #hud {
-    position: fixed; inset: 0; pointer-events: none;
-    padding: 16px; display: flex; flex-direction: column;
-    justify-content: space-between; opacity: 0; transition: opacity .3s;
+  /* overlays */
+  .screen {
+    position: absolute; inset: 0; z-index: 20; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 18px; padding: 24px; text-align: center;
+    backdrop-filter: blur(3px);
+    background: radial-gradient(circle at 50% 35%, rgba(28, 40, 70, 0.55), rgba(8, 12, 22, 0.85));
   }
-  #hud.visible { opacity: 1; }
-  .row { display: flex; gap: 10px; flex-wrap: wrap; }
-  .pill {
-    background: rgba(12, 20, 40, .62);
-    border: 1px solid rgba(140, 200, 255, .28);
-    border-radius: 999px; padding: 6px 14px;
-    font-size: 14px; letter-spacing: .04em;
-    backdrop-filter: blur(6px);
+  .screen[hidden] { display: none; }
+  .screen h1, .screen h2 {
+    margin: 0; text-transform: uppercase; color: #fff6fb; line-height: 1.02;
+    text-shadow: 0 4px 0 #b2477a, 0 10px 32px rgba(255, 158, 196, 0.45);
   }
-  .pill b { color: #9ff0c0; font-weight: 700; }
-  .pill.lives b { color: #ff9db1; }
-  .pill.blooms b { color: #ffe27a; }
-  #goal { align-self: flex-start; margin-top: 8px; font-size: 13px; color: #a9c2e6; }
-  #toast {
-    align-self: center; font-size: 18px; color: #ffe27a;
-    text-shadow: 0 2px 12px #000; opacity: 0; transition: opacity .25s;
+  .screen h1 { font-size: clamp(38px, 9vw, 84px); letter-spacing: 0.12em; }
+  .screen h2 { font-size: clamp(26px, 6vw, 54px); letter-spacing: 0.1em; }
+  .screen p {
+    margin: 0; max-width: 30ch; font-size: clamp(15px, 2.4vw, 20px); line-height: 1.4;
+    color: #e6efff; opacity: 0.9;
   }
-  #toast.visible { opacity: 1; }
+  .screen .detail { font-size: 14px; letter-spacing: 0.06em; opacity: 0.72; }
+  #lose-screen h2 { text-shadow: 0 3px 0 #6b2740, 0 8px 26px rgba(120, 40, 70, 0.5); }
 
-  /* ---------- Overlays ---------- */
-  .overlay {
-    position: fixed; inset: 0; display: flex;
-    flex-direction: column; align-items: center; justify-content: center;
-    text-align: center; padding: 24px;
-    background: radial-gradient(circle at 50% 35%, #1d2b4d 0%, #0a0f1c 70%);
-    z-index: 10;
-  }
-  .overlay.hidden { display: none; }
-  h1 {
-    margin: 0; font-size: clamp(38px, 8vw, 76px);
-    letter-spacing: .16em; text-transform: uppercase;
-    background: linear-gradient(180deg, #ffffff, #8fd9a8 55%, #4ea8de);
-    -webkit-background-clip: text; background-clip: text; color: transparent;
-    filter: drop-shadow(0 6px 22px rgba(78, 168, 222, .35));
-  }
-  .subtitle { margin: 6px 0 26px; font-size: clamp(14px, 2.2vw, 19px); color: #b9cdea; }
-  .howto {
-    max-width: 520px; text-align: left; font-size: 14px; line-height: 1.9;
-    background: rgba(10, 18, 34, .55); border: 1px solid rgba(140, 200, 255, .2);
-    border-radius: 14px; padding: 16px 22px; color: #cfe0f7;
-  }
-  .howto kbd {
-    background: #1c2b47; border: 1px solid #33507a; border-bottom-width: 2px;
-    border-radius: 5px; padding: 1px 7px; font-family: inherit; font-size: 12px; color: #eaf2ff;
-  }
   button {
-    margin-top: 26px; padding: 13px 40px; font-size: 16px; letter-spacing: .14em;
-    text-transform: uppercase; cursor: pointer; color: #04220f;
-    background: linear-gradient(180deg, #b9ffcf, #58d98a);
-    border: 0; border-radius: 999px; font-weight: 700;
-    box-shadow: 0 8px 26px rgba(88, 217, 138, .35);
+    appearance: none; border: 0; padding: 14px 42px; border-radius: 999px; font: inherit;
+    font-weight: 700; font-size: clamp(16px, 2.4vw, 20px); letter-spacing: 0.14em;
+    text-transform: uppercase; color: #22182a; cursor: pointer;
+    background: linear-gradient(180deg, #ffe28a, var(--sun));
+    box-shadow: 0 6px 0 #c99a24, 0 12px 28px rgba(0, 0, 0, 0.4);
+    transition: transform 90ms ease, box-shadow 90ms ease, filter 120ms ease;
   }
-  button:hover { filter: brightness(1.08); }
-  #endTitle { font-size: clamp(30px, 6vw, 54px); letter-spacing: .12em; text-transform: uppercase; }
-  #endStats { margin-top: 10px; color: #cfe0f7; font-size: 16px; line-height: 1.8; }
+  button:hover { filter: brightness(1.06); }
+  button:active { transform: translateY(4px); box-shadow: 0 2px 0 #c99a24, 0 6px 18px rgba(0, 0, 0, 0.4); }
+  button:focus-visible { outline: 3px solid var(--sky); outline-offset: 3px; }
+
+  /* hud */
+  #hud {
+    position: absolute; top: 0; left: 0; right: 0; z-index: 10; pointer-events: none;
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 12px 16px;
+    background: linear-gradient(180deg, rgba(8, 12, 22, 0.55), rgba(8, 12, 22, 0));
+  }
+  #hud[hidden] { display: none; }
+  .stat {
+    display: inline-flex; align-items: baseline; gap: 7px; padding: 7px 13px; border-radius: 999px;
+    background: var(--panel); border: 1px solid var(--panel-line); font-size: 15px;
+    letter-spacing: 0.04em; white-space: nowrap;
+  }
+  .stat .label { font-size: 11px; letter-spacing: 0.16em; text-transform: uppercase; opacity: 0.62; }
+  .stat .value { font-weight: 700; font-variant-numeric: tabular-nums; }
+  #hud-lives .value { color: #ff8f9e; letter-spacing: 0.12em; }
+  #hud-blooms .value { color: var(--petal); }
+  #hud-seeds .value { color: var(--leaf); }
+  #hud-score .value { color: var(--sun); }
+  #hud-goal {
+    margin-left: auto; max-width: 46ch; padding: 7px 14px; border-radius: 12px;
+    font-size: 13px; line-height: 1.3; text-align: right; color: #e8f3ff;
+    background: var(--panel); border: 1px solid var(--panel-line);
+  }
+  @media (max-width: 640px) { #hud-goal { margin-left: 0; text-align: left; max-width: none; } }
 </style>
 </head>
 <body>
 
-<canvas id="game"></canvas>
+<canvas id="scene"></canvas>
 
-<div id="hud">
-  <div>
-    <div class="row">
-      <div class="pill">Seeds <b id="hudSeeds">0</b></div>
-      <div class="pill blooms">Blooms <b id="hudBlooms">0</b>/6</div>
-      <div class="pill lives">Lives <b id="hudLives">3</b></div>
-      <div class="pill">Score <b id="hudScore">0</b></div>
-    </div>
-    <div id="goal">Collect 6 Starblooms. Plant seeds on soil with E.</div>
+<!-- HUD --------------------------------------------------------------- -->
+<div id="hud" hidden>
+  <div class="stat" id="hud-seeds">
+    <span class="label">Seeds</span>
+    <span class="value" id="hud-seeds-value">0</span>
   </div>
-  <div id="toast"></div>
+  <div class="stat" id="hud-blooms">
+    <span class="label">Blooms</span>
+    <span class="value" id="hud-blooms-value">0 / 6</span>
+  </div>
+  <div class="stat" id="hud-lives">
+    <span class="label">Lives</span>
+    <span class="value" id="hud-lives-value">&#9829;&#9829;&#9829;</span>
+  </div>
+  <div class="stat" id="hud-score">
+    <span class="label">Score</span>
+    <span class="value" id="hud-score-value">0</span>
+  </div>
+  <div id="hud-goal">Plant seeds on the soil and grow all six blooms.</div>
 </div>
 
-<div id="title" class="overlay">
+<!-- Title -------------------------------------------------------------- -->
+<div class="screen" id="title-screen">
   <h1>Voxel Bloom</h1>
-  <p class="subtitle">A floating island you can farm</p>
-  <div class="howto">
-    <div><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> move &nbsp;·&nbsp; mouse look &nbsp;·&nbsp; <kbd>Space</kbd> jump</div>
-    <div><kbd>Left click</kbd> break block &nbsp;·&nbsp; <kbd>Right click</kbd> place block</div>
-    <div><kbd>E</kbd> plant a seed on soil — it grows into a block structure</div>
-    <div>Collect <b>6 Starblooms</b> to win. Fall off the island and you lose a life.</div>
-  </div>
-  <button id="startBtn">Start</button>
+  <p>Grow flowers. Catch the Starblooms.</p>
+  <button id="play-button" type="button">Play</button>
+  <p class="detail">WASD to walk &middot; Space to jump &middot; E to plant &middot; Click to harvest</p>
 </div>
 
-<div id="end" class="overlay hidden">
-  <div id="endTitle">Won</div>
-  <div id="endStats"></div>
-  <button id="restartBtn">Play again</button>
+<!-- Win ---------------------------------------------------------------- -->
+<div class="screen" id="win-screen" hidden>
+  <h2>Island in Bloom</h2>
+  <p>All six blooms are open and the Starblooms are home.</p>
+  <p class="detail">Score <span id="win-score">0</span></p>
+  <button id="win-restart" type="button">Play Again</button>
 </div>
 
-<script src="vendor/three.min.js"></script>
-<script src="game.js"></script>
+<!-- Lose --------------------------------------------------------------- -->
+<div class="screen" id="lose-screen" hidden>
+  <h2>The Garden Wilts</h2>
+  <p>You ran out of lives before the island could bloom.</p>
+  <p class="detail">Blooms <span id="lose-blooms">0 / 6</span> &middot; Score <span id="lose-score">0</span></p>
+  <button id="lose-restart" type="button">Try Again</button>
+</div>
+
+<script src="./vendor/three.min.js"></script>
+<script src="./game.js"></script>
+<script>
+(function () {
+  "use strict";
+
+  var MAX_BLOOMS = 6;
+
+  var el = {
+    hud: document.getElementById("hud"),
+    seeds: document.getElementById("hud-seeds-value"),
+    blooms: document.getElementById("hud-blooms-value"),
+    lives: document.getElementById("hud-lives-value"),
+    score: document.getElementById("hud-score-value"),
+    goal: document.getElementById("hud-goal"),
+    title: document.getElementById("title-screen"),
+    win: document.getElementById("win-screen"),
+    lose: document.getElementById("lose-screen"),
+    winScore: document.getElementById("win-score"),
+    loseBlooms: document.getElementById("lose-blooms"),
+    loseScore: document.getElementById("lose-score")
+  };
+
+  // Last known HUD values, so the win/lose screens can repeat them.
+  var state = { seeds: 0, blooms: 0, lives: 3, score: 0, goal: el.goal.textContent };
+
+  function hideScreens() {
+    el.title.hidden = true;
+    el.win.hidden = true;
+    el.lose.hidden = true;
+  }
+
+  function hearts(n) {
+    var out = "";
+    for (var i = 0; i < n; i++) out += "\u2665";
+    return out || "\u2014";
+  }
+
+  // The game drives the shell through this small UI API.
+  var ui = {
+    showTitle: function () {
+      hideScreens();
+      el.title.hidden = false;
+      el.hud.hidden = true;
+    },
+
+    showHud: function () {
+      hideScreens();
+      el.hud.hidden = false;
+    },
+
+    setHud: function (next) {
+      if (!next) return;
+      if (typeof next.seeds === "number") state.seeds = next.seeds;
+      if (typeof next.blooms === "number") state.blooms = next.blooms;
+      if (typeof next.lives === "number") state.lives = next.lives;
+      if (typeof next.score === "number") state.score = next.score;
+      if (typeof next.goal === "string") state.goal = next.goal;
+
+      el.seeds.textContent = String(state.seeds);
+      el.blooms.textContent = Math.min(state.blooms, MAX_BLOOMS) + " / " + MAX_BLOOMS;
+      el.lives.textContent = hearts(state.lives);
+      el.score.textContent = String(state.score);
+      el.goal.textContent = state.goal;
+    },
+
+    showWin: function (finalScore) {
+      el.winScore.textContent = String(finalScore != null ? finalScore : state.score);
+      hideScreens();
+      el.hud.hidden = true;
+      el.win.hidden = false;
+    },
+
+    showLose: function (finalScore) {
+      el.loseBlooms.textContent = Math.min(state.blooms, MAX_BLOOMS) + " / " + MAX_BLOOMS;
+      el.loseScore.textContent = String(finalScore != null ? finalScore : state.score);
+      hideScreens();
+      el.hud.hidden = true;
+      el.lose.hidden = false;
+    }
+  };
+
+  window.VoxelBloomUI = ui;
+
+  function startGame(seed) {
+    ui.showHud();
+    ui.setHud({ seeds: 0, blooms: 0, lives: 3, score: 0 });
+    if (window.VoxelBloom && typeof window.VoxelBloom.start === "function") {
+      window.VoxelBloom.start({ seed: seed });
+    }
+  }
+
+  function randomSeed() {
+    return (Math.random() * 0x7fffffff) | 0;
+  }
+
+  // Buttons ---------------------------------------------------------------
+  document.getElementById("play-button").addEventListener("click", function () {
+    startGame(randomSeed());
+  });
+  document.getElementById("win-restart").addEventListener("click", function () {
+    startGame(randomSeed());
+  });
+  document.getElementById("lose-restart").addEventListener("click", function () {
+    startGame(randomSeed());
+  });
+
+  // Screenshot staging: ?shot=start|play|end&seed=N -----------------------
+  var params = new URLSearchParams(window.location.search);
+  var shot = params.get("shot");
+  var shotSeed = parseInt(params.get("seed") || "1", 10);
+
+  function afterFrames(n, fn) {
+    if (n <= 0) return fn();
+    requestAnimationFrame(function () { afterFrames(n - 1, fn); });
+  }
+
+  if (shot === "start") {
+    ui.showTitle();
+    ui.setHud({ seeds: 0, blooms: 0, lives: 3, score: 0 });
+    afterFrames(2, function () { window.__shotReady = true; });
+  } else if (shot === "play") {
+    startGame(shotSeed);
+    if (window.VoxelBloom && window.VoxelBloom.stageGarden) window.VoxelBloom.stageGarden();
+    afterFrames(4, function () { window.__shotReady = true; });
+  } else if (shot === "end") {
+    startGame(shotSeed);
+    if (window.VoxelBloom && window.VoxelBloom.stageGarden) window.VoxelBloom.stageGarden();
+    ui.setHud({ seeds: 12, blooms: MAX_BLOOMS, lives: 2, score: 4200 });
+    afterFrames(4, function () {
+      ui.showWin(4200);
+      afterFrames(2, function () { window.__shotReady = true; });
+    });
+  } else {
+    ui.showTitle();
+    window.__shotReady = true;
+  }
+})();
+</script>
 </body>
 </html>
