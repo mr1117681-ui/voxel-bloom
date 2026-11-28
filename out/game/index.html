@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Voxel Bloom</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%230b1020'/%3E%3Crect x='3' y='3' width='10' height='10' fill='%2358d98a'/%3E%3C/svg%3E">
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; height: 100%; overflow: hidden;
+    background: #0b1020; color: #eaf2ff;
+    font-family: "Trebuchet MS", "Segoe UI", sans-serif;
+  }
+  #game { display: block; width: 100%; height: 100%; cursor: crosshair; }
+
+  /* ---------- HUD ---------- */
+  #hud {
+    position: fixed; inset: 0; pointer-events: none;
+    padding: 16px; display: flex; flex-direction: column;
+    justify-content: space-between; opacity: 0; transition: opacity .3s;
+  }
+  #hud.visible { opacity: 1; }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; }
+  .pill {
+    background: rgba(12, 20, 40, .62);
+    border: 1px solid rgba(140, 200, 255, .28);
+    border-radius: 999px; padding: 6px 14px;
+    font-size: 14px; letter-spacing: .04em;
+    backdrop-filter: blur(6px);
+  }
+  .pill b { color: #9ff0c0; font-weight: 700; }
+  .pill.lives b { color: #ff9db1; }
+  .pill.blooms b { color: #ffe27a; }
+  #goal { align-self: flex-start; margin-top: 8px; font-size: 13px; color: #a9c2e6; }
+  #toast {
+    align-self: center; font-size: 18px; color: #ffe27a;
+    text-shadow: 0 2px 12px #000; opacity: 0; transition: opacity .25s;
+  }
+  #toast.visible { opacity: 1; }
+
+  /* ---------- Overlays ---------- */
+  .overlay {
+    position: fixed; inset: 0; display: flex;
+    flex-direction: column; align-items: center; justify-content: center;
+    text-align: center; padding: 24px;
+    background: radial-gradient(circle at 50% 35%, #1d2b4d 0%, #0a0f1c 70%);
+    z-index: 10;
+  }
+  .overlay.hidden { display: none; }
+  h1 {
+    margin: 0; font-size: clamp(38px, 8vw, 76px);
+    letter-spacing: .16em; text-transform: uppercase;
+    background: linear-gradient(180deg, #ffffff, #8fd9a8 55%, #4ea8de);
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+    filter: drop-shadow(0 6px 22px rgba(78, 168, 222, .35));
+  }
+  .subtitle { margin: 6px 0 26px; font-size: clamp(14px, 2.2vw, 19px); color: #b9cdea; }
+  .howto {
+    max-width: 520px; text-align: left; font-size: 14px; line-height: 1.9;
+    background: rgba(10, 18, 34, .55); border: 1px solid rgba(140, 200, 255, .2);
+    border-radius: 14px; padding: 16px 22px; color: #cfe0f7;
+  }
+  .howto kbd {
+    background: #1c2b47; border: 1px solid #33507a; border-bottom-width: 2px;
+    border-radius: 5px; padding: 1px 7px; font-family: inherit; font-size: 12px; color: #eaf2ff;
+  }
+  button {
+    margin-top: 26px; padding: 13px 40px; font-size: 16px; letter-spacing: .14em;
+    text-transform: uppercase; cursor: pointer; color: #04220f;
+    background: linear-gradient(180deg, #b9ffcf, #58d98a);
+    border: 0; border-radius: 999px; font-weight: 700;
+    box-shadow: 0 8px 26px rgba(88, 217, 138, .35);
+  }
+  button:hover { filter: brightness(1.08); }
+  #endTitle { font-size: clamp(30px, 6vw, 54px); letter-spacing: .12em; text-transform: uppercase; }
+  #endStats { margin-top: 10px; color: #cfe0f7; font-size: 16px; line-height: 1.8; }
+</style>
+</head>
+<body>
+
+<canvas id="game"></canvas>
+
+<div id="hud">
+  <div>
+    <div class="row">
+      <div class="pill">Seeds <b id="hudSeeds">0</b></div>
+      <div class="pill blooms">Blooms <b id="hudBlooms">0</b>/6</div>
+      <div class="pill lives">Lives <b id="hudLives">3</b></div>
+      <div class="pill">Score <b id="hudScore">0</b></div>
+    </div>
+    <div id="goal">Collect 6 Starblooms. Plant seeds on soil with E.</div>
+  </div>
+  <div id="toast"></div>
+</div>
+
+<div id="title" class="overlay">
+  <h1>Voxel Bloom</h1>
+  <p class="subtitle">A floating island you can farm</p>
+  <div class="howto">
+    <div><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> move &nbsp;·&nbsp; mouse look &nbsp;·&nbsp; <kbd>Space</kbd> jump</div>
+    <div><kbd>Left click</kbd> break block &nbsp;·&nbsp; <kbd>Right click</kbd> place block</div>
+    <div><kbd>E</kbd> plant a seed on soil — it grows into a block structure</div>
+    <div>Collect <b>6 Starblooms</b> to win. Fall off the island and you lose a life.</div>
+  </div>
+  <button id="startBtn">Start</button>
+</div>
+
+<div id="end" class="overlay hidden">
+  <div id="endTitle">Won</div>
+  <div id="endStats"></div>
+  <button id="restartBtn">Play again</button>
+</div>
+
+<script src="vendor/three.min.js"></script>
+<script src="game.js"></script>
+</body>
+</html>
